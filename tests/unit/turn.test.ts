@@ -4,7 +4,7 @@
  * whole full-duplex behaviour hangs on, and it had no test at all.
  */
 import { describe, expect, test } from "bun:test";
-import type { LiveTranscription } from "../../src/clients/audiocpp";
+import type { AsrSession } from "../../src/clients/audiocpp";
 import { Config } from "../../src/config";
 import type { Utterance } from "../../src/harness/assistant";
 import { checkTurnEnd, realWords, type TurnEndAction } from "../../src/harness/turn";
@@ -13,7 +13,7 @@ import { checkTurnEnd, realWords, type TurnEndAction } from "../../src/harness/t
 function utt(over: Partial<Utterance> = {}): Utterance {
   return {
     gen: 1,
-    asr: null as unknown as LiveTranscription,
+    asr: null as unknown as AsrSession,
     tStart: 0,
     lastSpeech: 100, // seconds — `now` is relative to it
     audio: [],

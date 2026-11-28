@@ -1,12 +1,33 @@
-/** Clients for the audio.cpp servers: live ASR, Smart Turn, streaming TTS. */
+/** Clients for the audio.cpp servers: live ASR, offline ASR, Smart Turn, streaming TTS. */
 
 import net from "node:net";
 import { pcm16ToWavBytes } from "../audio/wav";
-import { abortError, timeoutSignal } from "../util";
+import type { Config } from "../config";
+import { abortError, concatBytes, timeoutSignal } from "../util";
 
 type PartialCb = (text: string) => void;
 /** Failure report: ASR errors used to be a bare `console.error` in library code. */
 type ErrorCb = (msg: string) => void;
+
+/**
+ * The surface the harness uses of one utterance's ASR session — implemented by
+ * `LiveTranscription` (Voxtral, streaming) and `OfflineTranscription` (Qwen3-ASR, one
+ * WAV per utterance), picked per `ASR_MODE` by `createAsrSession`.
+ */
+export interface AsrSession {
+  text: string;
+  readonly tOpen: number;
+  /**
+   * The session failed (offline: connect refused, non-2xx, bad JSON, timeout) and `text`
+   * is therefore empty — `finishTurn` answers with the spoken fallback line instead of
+   * the LLM. `LiveTranscription` never fails this way: always `false` there.
+   */
+  readonly failed: boolean;
+  open(): Promise<void>;
+  send(pcm: Uint8Array): void;
+  finish(padMs: number, timeoutMs?: number, signal?: AbortSignal): Promise<string>;
+  abort(): void;
+}
 
 // ───────────────────────── live ASR (full-duplex HTTP/1.1) ─────────────────────────
 
@@ -17,7 +38,10 @@ type ErrorCb = (msg: string) => void;
  * *same* socket (fetch/undici can't do that reliably) — hence a hand-rolled HTTP/1.1
  * client over `net.Socket` (this class).
  */
-export class LiveTranscription {
+export class LiveTranscription implements AsrSession {
+  /** Streaming ASR reports its errors on `onError` and resolves with what it has —
+   *  there is no "the whole request failed" state to fall back from. */
+  readonly failed: boolean = false;
   text = "";
   readonly tOpen = performance.now();
 
@@ -327,6 +351,165 @@ export class LiveTranscription {
       this.warn(`[asr] server error: ${data}`);
     }
   }
+}
+
+// ───────────────────────── offline ASR (one WAV per utterance) ─────────────────────────
+
+/**
+ * One utterance buffered and sent as a single WAV to `POST /v1/audio/transcriptions`
+ * (multipart) — the only mode Qwen3-ASR runs in (the live endpoint refuses it:
+ * "live transcription requires a model configured with mode=streaming").
+ *
+ * No partials exist here: `onPartial` is accepted (same constructor shape as
+ * `LiveTranscription`) and never called, so barge-in confirmation and the turn judge
+ * simply see an empty partial until `finish()` resolves the one final text.
+ */
+export class OfflineTranscription implements AsrSession {
+  text = "";
+  failed = false;
+  readonly tOpen = performance.now();
+
+  /** 60 s of 16 kHz s16 mono: past it the *oldest* audio is dropped, like noteDropped. */
+  private static readonly MAX_BUFFER = 1_920_000; // 60 * 16000 * 2
+  /** Fallback request timeout; the harness passes `cfg.asrOfflineTimeoutMs` explicitly. */
+  private static readonly DEFAULT_TIMEOUT_MS = 8_000;
+
+  private pcm: Uint8Array[] = [];
+  private pcmBytes = 0;
+  private warnedCap = false; // one warning per utterance, like LiveTranscription
+  private ctl: AbortController | null = null; // abort() kills an in-flight request
+
+  constructor(
+    private readonly baseUrl: string,
+    private readonly model: string,
+    private readonly language = "",
+    onPartial: PartialCb | null = null, // accepted for shape parity — never called
+    private readonly onError: ErrorCb | null = null,
+  ) {
+    void onPartial;
+  }
+
+  /** No socket to open: the utterance accumulates in memory until `finish()`. */
+  async open(): Promise<void> {}
+
+  send(pcm: Uint8Array): void {
+    if (pcm.length === 0) return;
+    this.pcm.push(pcm);
+    this.pcmBytes += pcm.length;
+    while (this.pcmBytes > OfflineTranscription.MAX_BUFFER && this.pcm.length > 1) {
+      const drop = this.pcm.shift()!;
+      this.pcmBytes -= drop.length;
+      if (!this.warnedCap) {
+        this.warnedCap = true;
+        this.warn(`[asr] offline buffer over 60 s: dropping oldest audio`);
+      }
+    }
+  }
+
+  /**
+   * Build the WAV and POST it once. `padMs` is ignored (it exists for Voxtral, whose
+   * last tokens trail ~0.5 s of audio — Qwen needs no trailing silence).
+   *
+   * Never throws on a failure (connect refused, non-2xx, bad JSON, timeout): those set
+   * `failed` and resolve `""`, so `finishTurn` can speak the fallback line. The one
+   * exception is a real cancellation — the caller's `signal` aborting — which rethrows
+   * the `AbortError` so `finishTurn`'s `if (signal.aborted) return` keeps working.
+   */
+  async finish(
+    padMs = 0,
+    timeoutMs = OfflineTranscription.DEFAULT_TIMEOUT_MS,
+    signal?: AbortSignal,
+  ): Promise<string> {
+    void padMs;
+    if (signal?.aborted) throw abortError();
+    if (this.pcmBytes === 0) return ""; // nothing heard: no request, not a failure
+    const wav = pcm16ToWavBytes(concatBytes(this.pcm), 16000);
+    this.pcm = [];
+    this.pcmBytes = 0;
+
+    // Verified on audio.cpp (qwen3_asr, 2026-11-28): the multipart fields are `model`,
+    // `file` and an optional `language` taking ISO-639-1 codes as-is (de/th/ja all
+    // accepted); the answer is OpenAI-style `{ "text": "…" }`.
+    const form = new FormData();
+    form.set("model", this.model);
+    // slice(): Blob wants Uint8Array<ArrayBuffer>, pcm16ToWavBytes returns <ArrayBufferLike>
+    form.set("file", new Blob([wav.slice()], { type: "audio/wav" }), "utterance.wav");
+    if (this.language) form.set("language", this.language);
+
+    const ctl = new AbortController();
+    this.ctl = ctl;
+    try {
+      const r = await fetch(`${this.baseUrl.replace(/\/$/, "")}/v1/audio/transcriptions`, {
+        method: "POST",
+        body: form,
+        // three ways out, like LiveTranscription.finish: the answer, the timeout
+        // (a *failure*), or the caller's signal / abort() (a *cancellation*)
+        signal: AbortSignal.any([ctl.signal, timeoutSignal(timeoutMs, signal)]),
+      });
+      const body = await r.text();
+      if (!r.ok) {
+        this.fail(`HTTP ${r.status}: ${body.slice(0, 300)}`);
+        return "";
+      }
+      let parsed: { text?: unknown };
+      try {
+        parsed = JSON.parse(body) as { text?: unknown };
+      } catch {
+        this.fail(`bad JSON: ${body.slice(0, 300)}`);
+        return "";
+      }
+      if (typeof parsed.text !== "string") {
+        this.fail(`no text field in: ${body.slice(0, 300)}`);
+        return "";
+      }
+      this.text = parsed.text;
+      return parsed.text.trim();
+    } catch (e) {
+      // the caller cancelled (🧹 / close()): keep the AbortError shape, not a failure
+      if (signal?.aborted) throw abortError();
+      // abort() dropped us mid-request: resolve quietly, exactly like LiveTranscription
+      if (ctl.signal.aborted) return "";
+      this.fail(e instanceof Error ? e.message : String(e));
+      return "";
+    } finally {
+      this.ctl = null;
+    }
+  }
+
+  abort(): void {
+    this.pcm = [];
+    this.pcmBytes = 0;
+    this.ctl?.abort();
+  }
+
+  private fail(why: string): void {
+    this.failed = true;
+    this.warn(`[asr] offline transcription failed: ${why}`);
+  }
+
+  private warn(msg: string): void {
+    if (this.onError) this.onError(msg);
+    else console.error(`\n${msg}`);
+  }
+}
+
+/**
+ * The one place an utterance's ASR session is built (`Harness.startUtterance`,
+ * `Assistant.warmupAsr`): `ASR_MODE=offline` → Qwen3-ASR's one-WAV endpoint, anything
+ * else → Voxtral's live stream (the default, byte-for-byte the old behaviour).
+ */
+export function createAsrSession(
+  cfg: Config,
+  onPartial: PartialCb | null = null,
+  onError: ErrorCb | null = null,
+): AsrSession {
+  if (cfg.asrMode === "offline") {
+    return new OfflineTranscription(cfg.asrUrl, cfg.asrModel, cfg.asrLanguage, onPartial, onError);
+  }
+  // Voxtral has no Thai/Japanese: a th/ja pick streams as auto-detect. The pick itself
+  // is logged where it is made (Config.fromEnv / web.ts), not once per utterance here.
+  const language = cfg.asrLanguage === "th" || cfg.asrLanguage === "ja" ? "" : cfg.asrLanguage;
+  return new LiveTranscription(cfg.asrUrl, cfg.asrModel, language, onPartial, onError);
 }
 
 // ───────────────────────────── Smart Turn v3.2 ─────────────────────────────

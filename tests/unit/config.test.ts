@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { Config, clampNumeric, PI_DEFAULT_MODEL } from "../../src/config";
+import { Config, clampNumeric, PI_DEFAULT_MODEL, parseAsrLanguage } from "../../src/config";
 
 const KEYS = [
   "LLM_MAX_TOKENS",
@@ -12,6 +12,9 @@ const KEYS = [
   "DECISION_BASE_URL",
   "DECISION_MODEL",
   "TTS_VOICE",
+  "ASR_MODE",
+  "ASR_LANGUAGE",
+  "ASR_OFFLINE_TIMEOUT_MS",
 ];
 
 describe("Config.fromEnv", () => {
@@ -106,6 +109,46 @@ describe("Config.fromEnv", () => {
       delete process.env.TURN_CHECK_MS;
       delete process.env.VAD_START_THRESHOLD;
     }
+  });
+
+  test("ASR_MODE defaults to streaming; an unknown value warns and falls back to it", () => {
+    expect(Config.fromEnv().asrMode).toBe("streaming");
+    const warnings: string[] = [];
+    process.env.ASR_MODE = "bogus";
+    expect(Config.fromEnv((m) => warnings.push(m)).asrMode).toBe("streaming");
+    expect(warnings.some((w) => w.includes("ASR_MODE=bogus"))).toBe(true);
+    process.env.ASR_MODE = "Offline"; // case-insensitive, like the other modes
+    expect(Config.fromEnv().asrMode).toBe("offline");
+  });
+
+  test("ASR_OFFLINE_TIMEOUT_MS below the floor clamps to 500", () => {
+    process.env.ASR_OFFLINE_TIMEOUT_MS = "10";
+    const warnings: string[] = [];
+    expect(Config.fromEnv((m) => warnings.push(m)).asrOfflineTimeoutMs).toBe(500);
+    expect(warnings.some((w) => w.includes("ASR_OFFLINE_TIMEOUT_MS=10"))).toBe(true);
+  });
+
+  test("parseAsrLanguage accepts th and ja", () => {
+    expect(parseAsrLanguage("th")).toBe("th");
+    expect(parseAsrLanguage("ja")).toBe("ja");
+    expect(parseAsrLanguage("th")).not.toBeNull();
+  });
+
+  test("streaming + a th/ja pick warns that it streams as auto (kept for offline)", () => {
+    const warnings: string[] = [];
+    process.env.ASR_LANGUAGE = "th";
+    const cfg = Config.fromEnv((m) => warnings.push(m));
+    expect(cfg.asrLanguage).toBe("th"); // kept: offline mode honours it
+    expect(
+      warnings.some((w) =>
+        w.includes("ASR language th is only honoured in ASR_MODE=offline — sending auto"),
+      ),
+    ).toBe(true);
+    // …and no warning once offline mode is on
+    warnings.length = 0;
+    process.env.ASR_MODE = "offline";
+    Config.fromEnv((m) => warnings.push(m));
+    expect(warnings.some((w) => w.includes("only honoured in ASR_MODE=offline"))).toBe(false);
   });
 });
 

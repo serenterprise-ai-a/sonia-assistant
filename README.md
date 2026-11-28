@@ -86,6 +86,7 @@ knob = env var), `i18n.ts` · event loop in `harness/` · model clients in `clie
 |---|---|---|---|
 | **Qwen3.5-4B-MTP** (`Q4_K_M`) | main LLM: replies, tools, turn judge, tool gate | external `llama-server` `:8080`, Vulkan | 2.7 GiB (not fetched by this repo) |
 | **Voxtral Mini 4B Realtime 2602** (`q4_k`) | streaming ASR | audio.cpp `:8091`, Vulkan (B390 iGPU) | 2.9 GB |
+| **Qwen3-ASR 1.7B** (`q8_0`, optional) | offline ASR — Thai/Japanese (see [Switching ASR to Qwen3-ASR](#switching-asr-to-qwen3-asr-offline)) | audio.cpp `:8091`, Vulkan | 2.5 GB (not fetched — place by hand) |
 | **Pocket TTS** (`bf16`, 5 language packs, 26 voices) | streaming TTS | audio.cpp `:8092`, CPU | ~209 MiB/pack |
 | **Smart Turn v3.2** (`f32`) | end-of-turn classifier | audio.cpp `:8093`, CPU | 31 MB |
 | **Silero VAD v5** (`onnx`) | voice activity detection | in-process, CPU | 2.3 MB |
@@ -169,6 +170,40 @@ then the harness — which warms up (LLM + TTS rate + ASR Vulkan graph) before p
 lives in `data/` (git-ignored): pid files, server configs, logs, the browser profile,
 notes/skills/voice choices, the settings drawer's runtime switches (`settings.json`) and
 the conversation (`chat.json`).
+
+### Switching ASR to Qwen3-ASR (offline)
+
+The default ASR is Voxtral (streaming). It ignores the spoken-language setting and
+garbles Thai and Japanese; Qwen3-ASR 1.7B transcribes them correctly, but audio.cpp
+only runs it in *offline* mode — one request per utterance instead of a live stream
+(the live endpoint refuses it). To switch, set all three in `.env`:
+
+```bash
+ASR_MODE=offline
+ASR_MODEL=qwen3-asr
+ASR_FAMILY=qwen3_asr
+```
+
+then restart the ASR server:
+
+```bash
+scripts/start-audio-servers.sh stop && scripts/start-audio-servers.sh start asr
+```
+
+The GGUF (`models/Qwen3-ASR-1.7B-GGUF/qwen3-asr-1.7b-q8_0.gguf`, 2.5 GB) is **not**
+fetched by `bun run models-download` — place it by hand. Rollback: unset the three
+keys and restart the ASR server as above — Voxtral is the default, and nothing else
+changes.
+
+Trade-offs vs Voxtral:
+
+- **No live partials** — the `🎤 …` line stays empty during the utterance; the
+  transcript appears all at once, ~1.5 s after the end of an 8 s utterance (Vulkan).
+- **No early barge-in confirmation** — with no partial to judge, an interruption is
+  decided at end of turn from the final text (`bargeVerdict`), so a barge-in takes
+  effect a moment later.
+- A dead or slow ASR server no longer hangs the turn: past `ASR_OFFLINE_TIMEOUT_MS`
+  (default 8 s) the turn answers with a spoken "didn't catch that" line.
 
 ### Barge-in on speakers
 
@@ -294,6 +329,7 @@ terms** — none GPL, none re-licensed by this project:
 | `onnxruntime-node`, `ws` (runtime deps) | `node_modules/` | MIT |
 | `typescript`, `@types/*`, dev deps | `node_modules/` | Apache-2.0, MIT, ISC, BSD-3-Clause, CC0-1.0 |
 | **Voxtral Mini 4B Realtime 2602** (ASR) | `models/` | Apache-2.0 (Mistral AI) |
+| **Qwen3-ASR 1.7B** (ASR, optional) | `models/` | Apache-2.0 ([Alibaba Qwen](https://huggingface.co/Qwen/Qwen3-ASR-1.7B)) |
 | **Pocket TTS** (TTS + voices) | `models/` | MIT ([kyutai-labs/pocket-tts](https://github.com/kyutai-labs/pocket-tts)) |
 | **Smart Turn v3.2** (turn classifier) | `models/` | BSD-2-Clause (pipecat-ai) |
 | **Silero VAD v5** (VAD) | `models/` | MIT ([snakers4/silero-vad](https://github.com/snakers4/silero-vad)) |
