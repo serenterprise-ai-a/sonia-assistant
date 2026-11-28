@@ -10,7 +10,9 @@ describe("checkIntent / forcedTool (check for …)", () => {
     expect(f?.args.query).toBe("Black Friday sale for Index Living Mall in Thailand");
   });
   test("find out whether / controlla se", () => {
-    expect(checkIntent("find out whether the BTS runs late tonight")?.query).toBe("BTS runs late tonight");
+    expect(checkIntent("find out whether the BTS runs late tonight")?.query).toBe(
+      "BTS runs late tonight",
+    );
     expect(checkIntent("controlla se il museo è aperto")?.query).toBe("il museo è aperto");
   });
   test("a weather question still goes to get_weather", () => {
@@ -26,12 +28,20 @@ import { claimsLookup } from "../../src/web-tools";
 
 describe("soft check intent (2026-11-27 04:59 false positive)", () => {
   test("'why did you check for …' is soft and the real answer does not claim a lookup", () => {
-    const f = forcedTool("My question was, why did you check for these specific stores and not others? decision-making process behind that.");
+    const f = forcedTool(
+      "My question was, why did you check for these specific stores and not others? decision-making process behind that.",
+    );
     expect(f?.soft).toBe(true);
-    expect(claimsLookup("I chose major, reputable online retailers with clear pricing, delivery options.")).toBe(false);
+    expect(
+      claimsLookup(
+        "I chose major, reputable online retailers with clear pricing, delivery options.",
+      ),
+    ).toBe(false);
   });
   test("an empty promise does claim a lookup", () => {
-    expect(claimsLookup("I'll check the Black Friday sale at Index Living Mall right away.")).toBe(true);
+    expect(claimsLookup("I'll check the Black Friday sale at Index Living Mall right away.")).toBe(
+      true,
+    );
     expect(claimsLookup("Let me search for that.")).toBe(true);
   });
   test("explicit search and weather stay hard", () => {
