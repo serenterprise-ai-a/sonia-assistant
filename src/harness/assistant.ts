@@ -33,8 +33,14 @@ import { ChatStore, type RestoredChat } from "./chat-store";
 import { EchoGuard } from "./echo-guard";
 import { detectLanguage, languageName } from "./lang-detect";
 import { AsyncQueue, abortableIter, abortableSleep, isAbortError, now, withAbort } from "./queues";
-import { SentenceSplitter } from "./sentences";
-import { classifyYesNo, hasInterruptMarker, hasWords, stripInterruptMarkers } from "./text";
+import { dedupeRepeatedSentences, SentenceDedupe, SentenceSplitter } from "./sentences";
+import {
+  classifyYesNo,
+  hasInterruptMarker,
+  hasWords,
+  normalizeSentence,
+  stripInterruptMarkers,
+} from "./text";
 
 export type Utterance = {
   gen: number;
@@ -1254,10 +1260,28 @@ export class Assistant {
       const splitter = new SentenceSplitter();
       // local patch: never speak nor show the "[interrupted by the user]" marker
       let markerSeen = false;
+      // CHO-1437: one reply never says the same sentence twice (journal sr-zh-1
+      // 07:23–07:25: the same two sentences, twice in one answer). The set lives for the
+      // whole reply — across tool rounds — and the final text is deduped the same way,
+      // so the TTS stream, the bubble and the history entry agree. Each distinct repeat
+      // is logged once.
+      const spokenOnce = new SentenceDedupe();
+      const loggedDrops = new Set<string>();
+      const logDrop = (s: string): void => {
+        const key = normalizeSentence(s);
+        if (loggedDrops.has(key)) return;
+        loggedDrops.add(key);
+        this.log(`⚠ repeated sentence dropped: "${s.slice(0, 60)}"`);
+      };
       const speak = (s: string): void => {
         const c = stripInterruptMarkers(s);
         if (c !== s) markerSeen = true;
-        if (hasWords(c)) sentences.push(c);
+        if (!hasWords(c)) return;
+        if (spokenOnce.keep(c) === null) {
+          logDrop(c);
+          return;
+        }
+        sentences.push(c);
       };
       // a tool call written as *text* (no tools on offer) must never be spoken nor kept
       const markup = new ToolMarkupFilter();
@@ -1443,6 +1467,11 @@ export class Assistant {
       for (const s of splitter.flush()) speak(s);
       if (markerSeen) this.log("⚠ model wrote an interruption marker — stripped before TTS");
       let text = stripInterruptMarkers(SentenceSplitter.clean(resp.fullText));
+      // CHO-1437: the displayed/stored text drops the same repeats the TTS just skipped —
+      // the bubble, the history entry and the voice must agree.
+      const deduped = dedupeRepeatedSentences(text);
+      for (const d of deduped.dropped) logDrop(d);
+      text = deduped.text;
       if (!text) {
         // Even the tool-less round came back empty. Silence is not an answer: speak a
         // line of our own, and keep the history off an empty assistant message (strict

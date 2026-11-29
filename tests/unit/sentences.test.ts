@@ -3,7 +3,8 @@
  * what the user hears first is whatever this decides is one speakable chunk.
  */
 import { describe, expect, test } from "bun:test";
-import { SentenceSplitter } from "../../src/harness/sentences";
+import { dedupeRepeatedSentences, SentenceSplitter } from "../../src/harness/sentences";
+import { normalizeSentence } from "../../src/harness/text";
 
 const feedAll = (s: SentenceSplitter, text: string): string[] => s.feed(text);
 
@@ -75,5 +76,39 @@ describe("SentenceSplitter.clean", () => {
 
   test("drops emoji and collapses whitespace", () => {
     expect(SentenceSplitter.clean("ciao 🎉  mondo   !")).toBe("ciao mondo !");
+  });
+});
+
+/**
+ * CHO-1437 — one reply never says the same sentence twice (journal sr-zh-1 07:23–07:25:
+ * the same two sentences, twice in one answer). Exact repeats only, case/whitespace-
+ * insensitive; the first occurrence is always kept; the scope is one reply.
+ */
+describe("dedupeRepeatedSentences", () => {
+  test("an exact repeat is dropped, case/whitespace-insensitive", () => {
+    const out = dedupeRepeatedSentences("Es ist sonnig. Morgen regnet es. es ist  sonnig.");
+    expect(out.text).toBe("Es ist sonnig. Morgen regnet es.");
+    expect(out.dropped).toHaveLength(1);
+  });
+
+  test("a sentence that appears only once is never dropped", () => {
+    const text = "Es ist sonnig. Morgen regnet es.";
+    expect(dedupeRepeatedSentences(text)).toEqual({ text, dropped: [] });
+  });
+
+  test("the same text again is a new reply — nothing carries over", () => {
+    const text = "Va bene, arrivo subito.";
+    expect(dedupeRepeatedSentences(text).text).toBe(text);
+    expect(dedupeRepeatedSentences(text).text).toBe(text); // a second call: still kept
+  });
+
+  test("near-duplicates with different wording both stay", () => {
+    const text = "Es ist sonnig. Es ist heute sonnig.";
+    expect(dedupeRepeatedSentences(text).text).toBe(text);
+  });
+
+  test("normalizeSentence is the repeat key: lowercase, collapsed whitespace", () => {
+    expect(normalizeSentence("  Es ist   SONNIG. ")).toBe("es ist sonnig.");
+    expect(normalizeSentence("es ist sonnig.")).toBe(normalizeSentence("Es ist  sonnig."));
   });
 });

@@ -1,6 +1,6 @@
 /** Cuts streamed LLM text into speakable chunks; the first one is cut early. */
 
-import { hasWords } from "./text";
+import { hasWords, normalizeSentence } from "./text";
 
 const END = /([.!?…;:]+["»)\]]?)(\s+|$)/;
 const MARKDOWN = /[*_#`>|~]+/g;
@@ -52,4 +52,42 @@ export class SentenceSplitter {
     this.buf = "";
     return piece && hasWords(piece) ? [piece] : [];
   }
+}
+
+/**
+ * Per-reply dedupe (CHO-1437): the first occurrence of a sentence is kept, a later exact
+ * repeat — case- and whitespace-insensitive, see `normalizeSentence` — is dropped. One
+ * instance per reply: the same sentence in a *later* reply is fine, and near-duplicates
+ * (different wording) are out of scope.
+ */
+export class SentenceDedupe {
+  private readonly seen = new Set<string>();
+
+  /** The sentence to keep, or `null` when it repeats one already kept in this reply. */
+  keep(sentence: string): string | null {
+    const key = normalizeSentence(sentence);
+    if (!key) return sentence; // no words: nothing to recognise a repeat by
+    if (this.seen.has(key)) return null;
+    this.seen.add(key);
+    return sentence;
+  }
+}
+
+/**
+ * The final reply text with exact repeats dropped, sentence by sentence (first
+ * occurrence kept). The split is the `SentenceSplitter`'s own, so the text the user
+ * reads drops exactly what the TTS stream already skipped — bubble, history and voice
+ * agree. Returns the dropped pieces too, for the harness' log line.
+ */
+export function dedupeRepeatedSentences(text: string): { text: string; dropped: string[] } {
+  const splitter = new SentenceSplitter();
+  const pieces = [...splitter.feed(text), ...splitter.flush()];
+  const dedupe = new SentenceDedupe();
+  const kept: string[] = [];
+  const dropped: string[] = [];
+  for (const p of pieces) {
+    if (dedupe.keep(p) === null) dropped.push(p);
+    else kept.push(p);
+  }
+  return { text: kept.join(" "), dropped };
 }
