@@ -421,6 +421,14 @@
       </select>
     </label>
   </div>
+
+  <div class="grp" role="group" data-i18n-aria="ui.memory.title" aria-label="Memoria a lungo termine">
+    <div class="grpTtl"><svg class="glyph" viewBox="0 0 24 24" aria-hidden="true"><ellipse cx="12" cy="5" rx="9" ry="3"/><path d="M21 12c0 1.66-4 3-9 3s-9-1.34-9-3"/><path d="M3 5v14c0 1.66 4 3 9 3s9-1.34 9-3V5"/></svg><span data-i18n="ui.memory.title">memoria a lungo termine</span></div>
+    <div class="row">
+      <span class="txt"><span id="memoryCount"></span></span>
+      <button id="memoryClearBtn" type="button" data-i18n="ui.memory.clear" disabled>Cancella la memoria a lungo termine</button>
+    </div>
+  </div>
   </div>
 
   <div id="skillsBox" data-i18n-title="skills.title" title="Skill: pacchetti di istruzioni e script nella cartella delle skill.
@@ -1006,6 +1014,23 @@ function fillSkills(list, dir) {
   if (dirEl) dirEl.textContent = skillsDirText;
 }
 
+// ── long-term memory (the archive behind the recall tool) ──
+// The row shows how many exchanges the server's archive holds (asked with memory_info
+// every time the drawer opens); the button empties it — but only after a confirm() that
+// names the count. memory_info and memory_clear are both answered with a `memory` event,
+// which is what updates the row.
+let memoryCount = 0;
+function onMemory(ev) {
+  memoryCount = Math.max(0, Math.round(ev.count || 0));
+  $("memoryCount").textContent = tf("ui.memory.count", { n: memoryCount });
+  $("memoryClearBtn").disabled = memoryCount === 0;
+}
+$("memoryClearBtn").onclick = () => {
+  if (memoryCount === 0) return;
+  if (!confirm(tf("ui.memory.confirm", { n: memoryCount }))) return;
+  send({ type: "memory_clear" });
+};
+
 // ── models ──
 let currentModel = "", viaPi = false, modelRefreshPending = false, modelList = [];
 // The dropdown holds every model pi can reach (100+), so it filters itself: type straight
@@ -1250,6 +1275,7 @@ function connect() {
         }
         break;
       case "skills": fillSkills(ev.skills, ev.dir); break;
+      case "memory": onMemory(ev); break;   // the drawer's long-term-memory row
       case "voices": fillVoices(ev.voices, ev.current, ev.rate || rate); break;
       case "model_loading": $("modelSel").disabled = true;
         addEvent(tf("ev.loading", { m: ev.model })); break;
@@ -1370,6 +1396,7 @@ function setSettingsOpen(open) {
   if (open) {
     send({ type: "models_refresh", force: false });   // cheap: honours the server-side cache
     send({ type: "skills_refresh" });                 // in case a skill was installed meanwhile
+    send({ type: "memory_info" });                    // the memory row's stored-exchanges count
   } else {
     $("settingsBtn").focus();                         // ✕ / Esc → back to the button that opened it
   }
