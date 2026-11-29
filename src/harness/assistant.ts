@@ -24,15 +24,16 @@ import type { HistoryMessage, ServerEvent, StateName, TaskInfo } from "../events
 import { healthUrl, llmHealthUrl, probeAll, type Target } from "../health";
 import { t, type ViaKey } from "../i18n";
 import { Logger } from "../log";
+import { MemoryStore } from "../memory";
 import { loadLocation, userNote } from "../settings";
 import { type SkillInfo, Skills } from "../skills";
 import { argSummary, GATE_EXEMPT_TOOLS, Tools, toolDescription } from "../tools";
-import { claimsLookup, forcedTool, weatherIntent } from "../web-tools";
 import { SileroVAD } from "../vad";
+import { claimsLookup, forcedTool, weatherIntent } from "../web-tools";
 import { ChatStore, type RestoredChat } from "./chat-store";
+import { EchoGuard } from "./echo-guard";
 import { AsyncQueue, abortableIter, abortableSleep, isAbortError, now, withAbort } from "./queues";
 import { SentenceSplitter } from "./sentences";
-import { EchoGuard } from "./echo-guard";
 import { classifyYesNo, hasInterruptMarker, hasWords, stripInterruptMarkers } from "./text";
 
 export type Utterance = {
@@ -81,6 +82,9 @@ export type Response = {
    * answers from memory — with an invented item, as at 13:45:01.
    */
   gateAllowed: Set<string>;
+  /** Set once this turn's exchange has been appended to the long-term memory: a cancel
+   *  arriving after `assistant_done` must not write the same exchange a second time. */
+  archived: boolean;
 };
 
 type PendingApproval = { id: number; command: string; resolve: (ok: boolean) => void };
@@ -178,6 +182,12 @@ export class Assistant {
   private chatStore: ChatStore | null = null;
   /** One warning per process: a full disk must not turn into a line per message. */
   private chatSaveFailed = false;
+  /** `data/memory.db` — the long-term archive behind the recall tool. Armed by
+   *  `openMemory()` (called from `start()`), so a directly-built test Assistant never
+   *  touches a real one; `null` = memory unavailable, Sonia works on regardless. */
+  private memory: MemoryStore | null = null;
+  /** Same one-warning-per-process policy as `chatSaveFailed`. */
+  private memorySaveFailed = false;
   /** History size (chars) and prompt tokens of the last real request: their ratio is the
    *  chars/token `fitHistory` scales the window budget with (see `context.ts`). */
   private lastPromptChars = 0;
@@ -297,7 +307,10 @@ export class Assistant {
       country: loc.country,
       tz: loc.timezone,
       // local patch: personal context lives in data/settings.json `userNote`, never in code
-      note: (() => { const n = userNote(path.join(this.cfg.dataDir, "settings.json")); return n ? ` ${n}` : ""; })(),
+      note: (() => {
+        const n = userNote(path.join(this.cfg.dataDir, "settings.json"));
+        return n ? ` ${n}` : "";
+      })(),
     });
     const tail = `${t(this.cfg.locale, "prompt.honesty")}\n${t(this.cfg.locale, "prompt.localTime", { time })}`;
     return { top, tail };
@@ -383,6 +396,7 @@ export class Assistant {
   async start(): Promise<void> {
     this.logger.verbose = this.cfg.debug;
     this.llm = new LLM(this.cfg);
+    this.openMemory(); // before restoreChat()'s persistChat() can rewrite chat.json
     this.restoreChat(); // the conversation of the previous run, ids and all
     this.applySavedVoice(); // the voice picked in the drawer last time, if the pack has it
     this.tts = new TTS(this.cfg.ttsUrl, this.cfg.ttsModel, this.cfg.ttsVoice);
@@ -407,6 +421,7 @@ export class Assistant {
       history: () => this.history, // "is that SKILL.md already in the context?"
       log: (m) => this.log(m), // one English line per watch check (logs never switch)
     });
+    this.tools.memory = this.memory; // the recall tool reads the same archive we write
     const skillRows = skills.list();
     this.log(
       `🧩 skills ${skills.dir}: ` +
@@ -484,6 +499,7 @@ export class Assistant {
     if (this.mic) await this.mic.close();
     await this.player?.close();
     this.tools?.close();
+    this.memory?.close();
   }
 
   // ── logging ──
@@ -903,6 +919,103 @@ export class Assistant {
     return this.history.reduce((n, m) => n + JSON.stringify(m).length + 4, 0);
   }
 
+  // ── the long-term memory on disk (data/memory.db) ─────────────────────────
+
+  /**
+   * Open the archive and arm it — and it is what *arms* it: an `Assistant` built directly
+   * (every unit test) writes nothing until this runs, so the test suite never touches a
+   * real `data/memory.db`. Called by `start()` before `restoreChat()`, so the one-time
+   * backfill reads `chat.json` before that method's `persistChat()` can rewrite it.
+   *
+   * A failure here (unwritable dataDir, a corrupt memory.db) is one warning and `null`:
+   * Sonia keeps working without a memory, she must never crash at startup over it.
+   */
+  openMemory(): void {
+    if (this.memory !== null) return;
+    try {
+      const store = new MemoryStore(path.join(this.cfg.dataDir, "memory.db"));
+      const imported = store.backfillFromChat(path.join(this.cfg.dataDir, "chat.json"));
+      this.memory = store;
+      if (imported > 0) this.log(`🧠 long-term memory: imported ${imported} past exchange(s)`);
+      if (this.tools) this.tools.memory = store;
+    } catch (e) {
+      this.memory = null;
+      this.log(`⚠ memory unavailable: ${e instanceof Error ? e.message : e}`);
+    }
+  }
+
+  /**
+   * Append the finished exchange to the archive — at most once per turn (`resp.archived`:
+   * a cancel arriving after `assistant_done` must not write a second row). Synchronous
+   * (`bun:sqlite` is) and fully guarded: a failure is one warning per process and never
+   * breaks the turn, the same policy as `persistChat`.
+   */
+  private archiveExchange(
+    resp: Response,
+    replyText: string,
+    answerIndex: number | null,
+    interrupted = false,
+  ): void {
+    const mem = this.memory;
+    if (mem === null || resp.archived) return;
+    resp.archived = true;
+    try {
+      mem.add({
+        ts: Date.now(),
+        userText: resp.userText,
+        replyText,
+        tools: this.toolNamesOf(resp, answerIndex),
+        interrupted,
+        msgId:
+          resp.userIndex !== null ? (this.ids.get(this.history[resp.userIndex]!) ?? null) : null,
+      });
+    } catch (e) {
+      if (!this.memorySaveFailed) {
+        this.memorySaveFailed = true;
+        this.log(`⚠ memory not saved: ${e instanceof Error ? e.message : e}`);
+      }
+    }
+  }
+
+  /** The tool names one turn called, in call order, deduped: the exchange's slice of the
+   *  history (`userIndex+1 .. answerIndex`) is walked for `tool_calls` — only the names
+   *  are archived, never the results or a SKILL.md body. */
+  private toolNamesOf(resp: Response, answerIndex: number | null): string[] {
+    const names: string[] = [];
+    const from = resp.userIndex !== null ? resp.userIndex + 1 : 0;
+    const to = Math.min(answerIndex ?? this.history.length, this.history.length);
+    for (let i = from; i < to; i++) {
+      const m = this.history[i]!;
+      if (m.role !== "assistant" || !m.tool_calls) continue;
+      for (const c of m.tool_calls) {
+        const name = c.function?.name;
+        if (name && !names.includes(name)) names.push(name);
+      }
+    }
+    return names;
+  }
+
+  /** The settings drawer's "Clear long-term memory": empties the archive (0 with no
+   *  store). 🧹 and ⟲ never come here — only the explicit drawer action does. */
+  clearMemory(): number {
+    if (this.memory === null) return 0;
+    try {
+      return this.memory.clear();
+    } catch (e) {
+      this.log(`⚠ memory clear failed: ${e instanceof Error ? e.message : e}`);
+      return 0;
+    }
+  }
+
+  /** The drawer's stored-exchanges count (0 with no store, never an error). */
+  memoryCount(): number {
+    try {
+      return this.memory?.count() ?? 0;
+    } catch {
+      return 0;
+    }
+  }
+
   // ── history ──
 
   /**
@@ -1128,6 +1241,7 @@ export class Assistant {
       tFirstToken: null,
       denied: new Map(),
       gateAllowed: new Set(),
+      archived: false,
     };
     const userIndex = this.addMessage({ role: "user", content: userText });
     resp.userIndex = userIndex;
@@ -1322,7 +1436,9 @@ export class Assistant {
           const name = w ? "get_weather" : "web_search";
           if (offer.some((t) => (t.function as { name?: string })?.name === name)) {
             const args = w ?? { query: resp.userText };
-            this.log(`   🧭 claimed a lookup without calling a tool — calling ${name} ${JSON.stringify(args)}`);
+            this.log(
+              `   🧭 claimed a lookup without calling a tool — calling ${name} ${JSON.stringify(args)}`,
+            );
             calls = [
               {
                 id: `auto-${name}-${Date.now()}`,
@@ -1333,7 +1449,8 @@ export class Assistant {
           }
         }
         // local patch (2026-11-27): rounds were glued ("later.I am still…") in the final text
-        if (resp.fullText && textRound && !/\s$/.test(resp.fullText) && !/^\s/.test(textRound)) resp.fullText += " ";
+        if (resp.fullText && textRound && !/\s$/.test(resp.fullText) && !/^\s/.test(textRound))
+          resp.fullText += " ";
         resp.fullText += textRound;
         if (!calls) break;
         if (offer === null) {
@@ -1408,6 +1525,9 @@ export class Assistant {
       // `assistant_done` carries the checkpoint: the page stamps it on the bubble it just
       // finished, and that is what ⟲ on that bubble will point at
       this.emit({ type: "assistant_done", text, id: this.ids.get(this.history[answerIndex]!) });
+      // …and the exchange is complete: into the long-term memory, where no later trim
+      // of the history can lose it
+      this.archiveExchange(resp, text, answerIndex);
     } finally {
       if (this.sentences === sentences) this.sentences = null;
       ttsCtl.abort();
@@ -1596,7 +1716,13 @@ export class Assistant {
     const resp = this.resp;
     if (resp === null) return;
     // local patch (sr-zh-1): log which path cancels a reply
-    this.log(`  ✂ reply cancelled (interrupted=${interrupted}) via ${(new Error().stack ?? "").split("\n").slice(2, 4).map((l) => l.trim()).join(" < ")}`);
+    this.log(
+      `  ✂ reply cancelled (interrupted=${interrupted}) via ${(new Error().stack ?? "")
+        .split("\n")
+        .slice(2, 4)
+        .map((l) => l.trim())
+        .join(" < ")}`,
+    );
     this.resp = null;
     resp.controller.abort();
     this.player.flush();
@@ -1624,6 +1750,10 @@ export class Assistant {
     } else {
       this.addMessage({ role: "assistant", content }); // …and persists it itself
     }
+    // an interrupted answer that had already spoken something is still an exchange the
+    // user lived — archive it (the spoken part only, never the marker text). A 🧹
+    // (interrupted=false) archives nothing: erased chat stays erased.
+    if (interrupted && spoken) this.archiveExchange(resp, spoken, null, true);
   }
 
   // ── announcer ──
@@ -1679,6 +1809,7 @@ export class Assistant {
             tFirstToken: null,
             denied: new Map(),
             gateAllowed: new Set(),
+            archived: false, // announcements are not user exchanges: never archived
           };
           this.resp = resp;
           const speak = (async () => {
