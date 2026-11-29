@@ -85,6 +85,7 @@ describe("the locale's language default is the last line of the prompt", () => {
   const promptFor = (locale: Locale): string => {
     const cfg = Config.fromEnv();
     cfg.locale = locale;
+    cfg.asrLanguage = ""; // auto: the langDefault line is the auto-mode tail (CHO-1437)
     cfg.llmEnableTools = true;
     const a = new Assistant(cfg, null, "null");
     a.skills = new Skills({ dir, dataDir });
@@ -109,6 +110,7 @@ describe("the locale's language default is the last line of the prompt", () => {
   test("without tools the persona is still first and the line still last", () => {
     const cfg = Config.fromEnv();
     cfg.locale = "en";
+    cfg.asrLanguage = "";
     cfg.llmEnableTools = false;
     const a = new Assistant(cfg, null, "null");
     a.skills = new Skills({ dir, dataDir });
@@ -125,6 +127,76 @@ describe("the locale's language default is the last line of the prompt", () => {
       expect(tail.endsWith(t(locale, "prompt.langDefault"))).toBe(true);
       expect(tail).toContain(t(locale, "pi.addendum").trim().slice(1, 40)); // the pi rules stay first
     }
+  });
+});
+
+/**
+ * CHO-1437: a *fixed* spoken language (`ASR_LANGUAGE=en|de|fr|it|es`, the runtime setting
+ * of CHO-1416) replaces the trailing language default with an explicit "always answer in
+ * <language>" line — the "mirror the user" rule then does not get a vote (journal sr-zh-1
+ * 07:23–07:25 UTC: a plainly German question was answered in English). On Auto (`""`) the
+ * langDefault line above stays the tail, exactly as before.
+ */
+describe("a fixed spoken language pins the reply language in the system prompt", () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "fd-fixedlang-"));
+  const dir = path.join(tmp, "skills");
+  fs.mkdirSync(path.join(dir, "demo"), { recursive: true });
+  fs.writeFileSync(
+    path.join(dir, "demo", "SKILL.md"),
+    "---\nname: demo\ndescription: A demo.\n---\nbody\n",
+  );
+  const dataDir = path.join(tmp, "data");
+
+  const promptFor = (
+    locale: Locale,
+    asrLanguage: "" | "en" | "de" | "fr" | "it" | "es",
+  ): string => {
+    const cfg = Config.fromEnv();
+    cfg.locale = locale;
+    cfg.asrLanguage = asrLanguage;
+    cfg.llmEnableTools = true;
+    const a = new Assistant(cfg, null, "null");
+    a.skills = new Skills({ dir, dataDir });
+    return a.systemPrompt;
+  };
+
+  test("ASR_LANGUAGE=de → the German instruction, and no langDefault line", () => {
+    const prompt = promptFor("en", "de");
+    expect(prompt.endsWith(t("en", "prompt.answerIn", { language: "German" }))).toBe(true);
+    expect(prompt).not.toContain(t("en", "prompt.langDefault"));
+  });
+
+  test("ASR_LANGUAGE=en → the answerIn line with English, not the ENGLISH default", () => {
+    const prompt = promptFor("en", "en");
+    expect(prompt.endsWith(t("en", "prompt.answerIn", { language: "English" }))).toBe(true);
+    expect(prompt).not.toContain("Language default: ENGLISH");
+  });
+
+  test("the it catalogue names the language in Italian", () => {
+    const prompt = promptFor("it", "de");
+    expect(prompt.endsWith(t("it", "prompt.answerIn", { language: "tedesco" }))).toBe(true);
+    expect(prompt).not.toContain("Lingua predefinita");
+  });
+
+  test("ASR_LANGUAGE='' keeps langDefault as the last line (the auto mode above)", () => {
+    const prompt = promptFor("en", "");
+    expect(prompt.endsWith(t("en", "prompt.langDefault"))).toBe(true);
+    expect(prompt).not.toContain(t("en", "prompt.answerIn", { language: "English" }));
+  });
+
+  test("the setting is read per request, never cached (the web socket mutates cfg live)", () => {
+    const cfg = Config.fromEnv();
+    cfg.locale = "en";
+    cfg.asrLanguage = "";
+    cfg.llmEnableTools = true;
+    const a = new Assistant(cfg, null, "null");
+    a.skills = new Skills({ dir, dataDir });
+    expect(a.systemPrompt.endsWith(t("en", "prompt.langDefault"))).toBe(true);
+    cfg.asrLanguage = "fr"; // what the `asr_language` ws command does in src/web.ts
+    expect(a.systemPrompt.endsWith(t("en", "prompt.answerIn", { language: "French" }))).toBe(true);
+    cfg.asrLanguage = "";
+    expect(a.systemPrompt.endsWith(t("en", "prompt.langDefault"))).toBe(true);
+    fs.rmSync(path.join(dataDir, "skills.json"), { force: true });
   });
 });
 

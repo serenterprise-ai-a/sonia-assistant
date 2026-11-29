@@ -196,7 +196,7 @@ export class Config {
   // ── audio.cpp servers (ASR / TTS / Smart Turn) ──
   asrUrl = "http://127.0.0.1:8091";
   asrModel = "voxtral";
-  asrLanguage = "";
+  asrLanguage: AsrLanguage = "";
   asrFlushPadMs = 640;
   ttsUrl = "http://127.0.0.1:8092";
   ttsModel = "pocket-it";

@@ -117,6 +117,17 @@ const it = {
     "messaggio si può leggere in entrambe le lingue rispondi in italiano (rispecchia comunque " +
     "l'altra lingua quando il messaggio è chiaramente scritto in inglese).",
 
+  /** The system prompt's last line instead of `prompt.langDefault` when the spoken
+   *  language is fixed (ASR_LANGUAGE=en|de|fr|it|es): the reply language is pinned, and
+   *  "mirror the user" does not get a vote (CHO-1437 — a plainly German question was
+   *  answered in English until the user complained). */
+  "prompt.answerIn":
+    "Rispondi sempre in {language}, qualunque lingua abbiano i risultati degli strumenti " +
+    "o i messaggi precedenti.",
+  /** Model-view note on the latest user message in auto mode: the reply language follows
+   *  what the user just spoke. Never stored, never shown in the transcript. */
+  "hist.userSpoke": "L'utente ha parlato {language}; rispondi in {language}.",
+
   /** Role labels of the conversation pi renders as one prompt (PiSession.render). */
   "role.user": "Utente",
   "role.assistant": "Assistente",
@@ -258,6 +269,10 @@ const en: Record<keyof typeof it, string> = {
     "Language default: ENGLISH — this user's interface is in English, so when a message " +
     "could be read either way, answer in English (still mirror it when they clearly speak " +
     "another language).",
+
+  "prompt.answerIn":
+    "Always answer in {language}, whatever language the tool results or earlier messages are in.",
+  "hist.userSpoke": "The user spoke {language}; answer in {language}.",
 
   "role.user": "User",
   "role.assistant": "Assistant",
