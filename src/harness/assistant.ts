@@ -8,7 +8,7 @@ import fs from "node:fs";
 import path from "node:path";
 import type { MicSource } from "../audio/mic";
 import { Player } from "../audio/player";
-import { SmartTurn, TTS } from "../clients/audiocpp";
+import { RoutedTTS, SmartTurn, TTS } from "../clients/audiocpp";
 import {
   allowGateRetries,
   type ChatMessage,
@@ -18,6 +18,8 @@ import {
 } from "../clients/llm";
 import { type ToolPayload, toolEnd, toolStart } from "../clients/toolcards";
 import { ToolMarkupFilter } from "../clients/toolmarkup";
+import { ReplyLang } from "../clients/tts-lang";
+import { loadTts2Voices, type Tts2Voice } from "../clients/tts-voices";
 import type { Config } from "../config";
 import { type ContextState, estimateCharsPerToken, historyBudget } from "../context";
 import type { HistoryMessage, ServerEvent, StateName, TaskInfo } from "../events";
@@ -27,12 +29,12 @@ import { Logger } from "../log";
 import { loadLocation, userNote } from "../settings";
 import { type SkillInfo, Skills } from "../skills";
 import { argSummary, GATE_EXEMPT_TOOLS, Tools, toolDescription } from "../tools";
-import { claimsLookup, forcedTool, weatherIntent } from "../web-tools";
 import { SileroVAD } from "../vad";
+import { claimsLookup, forcedTool, weatherIntent } from "../web-tools";
 import { ChatStore, type RestoredChat } from "./chat-store";
+import { EchoGuard } from "./echo-guard";
 import { AsyncQueue, abortableIter, abortableSleep, isAbortError, now, withAbort } from "./queues";
 import { SentenceSplitter } from "./sentences";
-import { EchoGuard } from "./echo-guard";
 import { classifyYesNo, hasInterruptMarker, hasWords, stripInterruptMarkers } from "./text";
 
 export type Utterance = {
@@ -297,7 +299,10 @@ export class Assistant {
       country: loc.country,
       tz: loc.timezone,
       // local patch: personal context lives in data/settings.json `userNote`, never in code
-      note: (() => { const n = userNote(path.join(this.cfg.dataDir, "settings.json")); return n ? ` ${n}` : ""; })(),
+      note: (() => {
+        const n = userNote(path.join(this.cfg.dataDir, "settings.json"));
+        return n ? ` ${n}` : "";
+      })(),
     });
     const tail = `${t(this.cfg.locale, "prompt.honesty")}\n${t(this.cfg.locale, "prompt.localTime", { time })}`;
     return { top, tail };
@@ -385,7 +390,20 @@ export class Assistant {
     this.llm = new LLM(this.cfg);
     this.restoreChat(); // the conversation of the previous run, ids and all
     this.applySavedVoice(); // the voice picked in the drawer last time, if the pack has it
-    this.tts = new TTS(this.cfg.ttsUrl, this.cfg.ttsModel, this.cfg.ttsVoice);
+    // tts2 (Qwen3-TTS, native-accent de/ja voices) hides behind the same `this.tts`:
+    // disabled, this is the plain Pocket client and nothing downstream changes at all
+    let tts2Voices: Map<string, Tts2Voice> | null = null;
+    if (this.cfg.tts2Enabled) {
+      tts2Voices = loadTts2Voices(this.cfg.tts2VoicesDirResolved, (m) => this.log(m));
+      this.tts = new RoutedTTS(this.cfg.ttsUrl, this.cfg.ttsModel, this.cfg.ttsVoice, {
+        url: this.cfg.tts2Url,
+        model: this.cfg.tts2Model,
+        voices: tts2Voices,
+        log: (m) => this.log(m),
+      });
+    } else {
+      this.tts = new TTS(this.cfg.ttsUrl, this.cfg.ttsModel, this.cfg.ttsVoice);
+    }
     this.turn = new SmartTurn(this.cfg.turnUrl, this.cfg.turnModel);
     const skills = new Skills({ dir: this.cfg.skillsDir, dataDir: this.cfg.dataDir });
     this.skills = skills;
@@ -447,6 +465,14 @@ export class Assistant {
         .catch((e) => this.log(`⚠ judge warmup failed: ${e instanceof Error ? e.message : e}`)),
     ]);
     this.log(`TTS  ${this.cfg.ttsUrl}  voice=${this.cfg.ttsVoice}  ${rate} Hz`);
+    if (tts2Voices) {
+      // no warmup and no health gating for tts2: a dead tts2 is not an outage (Pocket
+      // covers it), so start() never blocks on it either
+      this.log(
+        `TTS2 ${this.cfg.tts2Url}  model=${this.cfg.tts2Model}  ` +
+          `voices=${[...tts2Voices.keys()].join(",") || "none"}`,
+      );
+    }
     this.log(
       `ASR  ${this.cfg.asrUrl}  turn=${this.cfg.turnUrl}  decision=${this.cfg.decisionMode}`,
     );
@@ -1322,7 +1348,9 @@ export class Assistant {
           const name = w ? "get_weather" : "web_search";
           if (offer.some((t) => (t.function as { name?: string })?.name === name)) {
             const args = w ?? { query: resp.userText };
-            this.log(`   🧭 claimed a lookup without calling a tool — calling ${name} ${JSON.stringify(args)}`);
+            this.log(
+              `   🧭 claimed a lookup without calling a tool — calling ${name} ${JSON.stringify(args)}`,
+            );
             calls = [
               {
                 id: `auto-${name}-${Date.now()}`,
@@ -1333,7 +1361,8 @@ export class Assistant {
           }
         }
         // local patch (2026-11-27): rounds were glued ("later.I am still…") in the final text
-        if (resp.fullText && textRound && !/\s$/.test(resp.fullText) && !/^\s/.test(textRound)) resp.fullText += " ";
+        if (resp.fullText && textRound && !/\s$/.test(resp.fullText) && !/^\s/.test(textRound))
+          resp.fullText += " ";
         resp.fullText += textRound;
         if (!calls) break;
         if (offer === null) {
@@ -1533,6 +1562,9 @@ export class Assistant {
   }
 
   private async ttsWorker(q: AsyncQueue<string | null>, signal: AbortSignal): Promise<void> {
+    // one reply = one worker run: the language detected on its first sentence sticks to
+    // the short follow-ups ("Gerne!", "Ja.") and resets with the next reply (CHO-1438)
+    const replyLang = new ReplyLang();
     for (;;) {
       // withAbort: an abort while the queue is empty must end the worker — a bare
       // `q.get()` waits forever and the response task would never settle
@@ -1540,7 +1572,10 @@ export class Assistant {
       if (s === null) return;
       this.player.beginSegment(s);
       try {
-        for await (const pcm of abortableIter(this.tts.stream(s, signal), signal)) {
+        for await (const pcm of abortableIter(
+          this.tts.stream(s, signal, replyLang.next(s)),
+          signal,
+        )) {
           this.player.enqueue(pcm);
         }
       } finally {
@@ -1596,7 +1631,13 @@ export class Assistant {
     const resp = this.resp;
     if (resp === null) return;
     // local patch (sr-zh-1): log which path cancels a reply
-    this.log(`  ✂ reply cancelled (interrupted=${interrupted}) via ${(new Error().stack ?? "").split("\n").slice(2, 4).map((l) => l.trim()).join(" < ")}`);
+    this.log(
+      `  ✂ reply cancelled (interrupted=${interrupted}) via ${(new Error().stack ?? "")
+        .split("\n")
+        .slice(2, 4)
+        .map((l) => l.trim())
+        .join(" < ")}`,
+    );
     this.resp = null;
     resp.controller.abort();
     this.player.flush();
