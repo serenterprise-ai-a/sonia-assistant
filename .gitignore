@@ -2,6 +2,10 @@
 node_modules/
 __pycache__/
 
+# bun-managed repo (tracks bun.lock); `npm install` on CI/pipeline hosts writes this
+# artifact, and a follow-up commit must never sweep it into the PR
+package-lock.json
+
 # audio.cpp: cloned + compiled on demand by `bun run fetch-and-compile-audio.cpp`
 # (full source clone with its own .git + ~1.2 GB build tree — fetched, never committed)
 vendor/audio.cpp/
