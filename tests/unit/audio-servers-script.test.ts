@@ -89,6 +89,18 @@ describe("start-audio-servers.sh + tts2", () => {
     expect(fs.existsSync(path.join(RUN, "asr.json"))).toBe(true); // the rest is written
   });
 
+  test("the script accepts the same truthy spellings as src/config.ts", () => {
+    for (const v of ["1", "true", "TRUE", "yes", "on"]) {
+      const r = runStart(["bogus"], { TTS2_ENABLED: v });
+      expect(r.status).toBe(1);
+      expect(fs.existsSync(TTS2_JSON)).toBe(true); // v enables tts2
+    }
+    for (const v of ["0", "false", "no", "off", "enabled"]) {
+      runStart(["bogus"], { TTS2_ENABLED: v });
+      expect(fs.existsSync(TTS2_JSON)).toBe(false); // v does not
+    }
+  });
+
   test("an explicit `start tts2` without the GGUF dies with the download hint", () => {
     const r = runStart(["tts2"], { TTS2_ENABLED: "1" });
     expect(r.status).toBe(1);

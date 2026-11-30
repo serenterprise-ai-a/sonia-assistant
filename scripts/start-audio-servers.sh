@@ -25,6 +25,7 @@
 #        TTS_LANG=italian|english|german|portuguese|spanish  (the Pocket TTS pack +
 #        its `language` load option; `bun run models-download` fetches it)
 #        TTS2_ENABLED=0 TTS2_PORT=8094 TTS2_BACKEND=vulkan  (the optional second TTS;
+#        1/true/yes/on enable it, same spellings as src/config.ts;
 #        TTS2_GGUF moves its model file, fetched by TTS2_ENABLED=1 bun run models-download)
 #        (a project .env is honoured too; a real environment variable always wins)
 set -euo pipefail
@@ -67,6 +68,12 @@ TURN_GGUF="${TURN_GGUF:-$M/Smart-Turn-v3-GGUF/smart-turn-v3.2-f32.gguf}"
 ASR_BATCH_TOKENS="${ASR_BATCH_TOKENS:-4}"
 # tts2 — the optional second TTS server (Qwen3-TTS, native-accent de/ja voices)
 TTS2_ENABLED="${TTS2_ENABLED:-0}"
+# same truthy set as src/config.ts (BOOL_TRUE), so the harness never routes to a
+# server this script did not start; anything else means off
+case "$(printf '%s' "$TTS2_ENABLED" | tr '[:upper:]' '[:lower:]')" in
+  1|true|yes|on) TTS2_ENABLED=1 ;;
+  *) TTS2_ENABLED=0 ;;
+esac
 TTS2_BACKEND="${TTS2_BACKEND:-vulkan}"
 TTS2_PORT="${TTS2_PORT:-8094}"
 TTS2_GGUF="${TTS2_GGUF:-$M/Qwen3-TTS-12Hz-1.7B-Base-GGUF/qwen3-tts-12hz-1.7b-base-q8_0_v2.gguf}"
