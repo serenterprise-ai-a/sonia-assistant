@@ -184,7 +184,6 @@ export function saveLocation(file: string, loc: UserLocation): void {
   writeJsonAtomic(file, { ...readRaw(file), location: loc }, 1);
 }
 
-
 /** Free-text personal context for the prompt (data/settings.json `userNote`); empty when unset. */
 export function userNote(file: string): string {
   const v = readRaw(file).userNote;

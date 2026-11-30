@@ -27,12 +27,12 @@ import { Logger } from "../log";
 import { loadLocation, userNote } from "../settings";
 import { type SkillInfo, Skills } from "../skills";
 import { argSummary, GATE_EXEMPT_TOOLS, Tools, toolDescription } from "../tools";
-import { claimsLookup, forcedTool, weatherIntent } from "../web-tools";
 import { SileroVAD } from "../vad";
+import { claimsLookup, forcedTool, weatherIntent } from "../web-tools";
 import { ChatStore, type RestoredChat } from "./chat-store";
+import { EchoGuard } from "./echo-guard";
 import { AsyncQueue, abortableIter, abortableSleep, isAbortError, now, withAbort } from "./queues";
 import { SentenceSplitter } from "./sentences";
-import { EchoGuard } from "./echo-guard";
 import { classifyYesNo, hasInterruptMarker, hasWords, stripInterruptMarkers } from "./text";
 
 export type Utterance = {
@@ -297,7 +297,10 @@ export class Assistant {
       country: loc.country,
       tz: loc.timezone,
       // local patch: personal context lives in data/settings.json `userNote`, never in code
-      note: (() => { const n = userNote(path.join(this.cfg.dataDir, "settings.json")); return n ? ` ${n}` : ""; })(),
+      note: (() => {
+        const n = userNote(path.join(this.cfg.dataDir, "settings.json"));
+        return n ? ` ${n}` : "";
+      })(),
     });
     const tail = `${t(this.cfg.locale, "prompt.honesty")}\n${t(this.cfg.locale, "prompt.localTime", { time })}`;
     return { top, tail };
@@ -1322,7 +1325,9 @@ export class Assistant {
           const name = w ? "get_weather" : "web_search";
           if (offer.some((t) => (t.function as { name?: string })?.name === name)) {
             const args = w ?? { query: resp.userText };
-            this.log(`   🧭 claimed a lookup without calling a tool — calling ${name} ${JSON.stringify(args)}`);
+            this.log(
+              `   🧭 claimed a lookup without calling a tool — calling ${name} ${JSON.stringify(args)}`,
+            );
             calls = [
               {
                 id: `auto-${name}-${Date.now()}`,
@@ -1333,7 +1338,8 @@ export class Assistant {
           }
         }
         // local patch (2026-11-27): rounds were glued ("later.I am still…") in the final text
-        if (resp.fullText && textRound && !/\s$/.test(resp.fullText) && !/^\s/.test(textRound)) resp.fullText += " ";
+        if (resp.fullText && textRound && !/\s$/.test(resp.fullText) && !/^\s/.test(textRound))
+          resp.fullText += " ";
         resp.fullText += textRound;
         if (!calls) break;
         if (offer === null) {
@@ -1596,7 +1602,13 @@ export class Assistant {
     const resp = this.resp;
     if (resp === null) return;
     // local patch (sr-zh-1): log which path cancels a reply
-    this.log(`  ✂ reply cancelled (interrupted=${interrupted}) via ${(new Error().stack ?? "").split("\n").slice(2, 4).map((l) => l.trim()).join(" < ")}`);
+    this.log(
+      `  ✂ reply cancelled (interrupted=${interrupted}) via ${(new Error().stack ?? "")
+        .split("\n")
+        .slice(2, 4)
+        .map((l) => l.trim())
+        .join(" < ")}`,
+    );
     this.resp = null;
     resp.controller.abort();
     this.player.flush();

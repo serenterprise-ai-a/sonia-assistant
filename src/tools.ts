@@ -58,7 +58,9 @@ export const SCHEMAS: Record<string, unknown>[] = [
         "detail. Then answer from the text in one or two spoken sentences.",
       parameters: {
         type: "object",
-        properties: { url: { type: "string", description: "The page address, e.g. https://example.com/news" } },
+        properties: {
+          url: { type: "string", description: "The page address, e.g. https://example.com/news" },
+        },
         required: ["url"],
       },
     },
@@ -75,7 +77,8 @@ export const SCHEMAS: Record<string, unknown>[] = [
         properties: {
           location: {
             type: "string",
-            description: "City, optionally with country ('Zurich, Switzerland'); omit for where the user is",
+            description:
+              "City, optionally with country ('Zurich, Switzerland'); omit for where the user is",
           },
         },
       },
@@ -91,7 +94,10 @@ export const SCHEMAS: Record<string, unknown>[] = [
       parameters: {
         type: "object",
         properties: {
-          city: { type: "string", description: "City, optionally with country ('Lisbon, Portugal')" },
+          city: {
+            type: "string",
+            description: "City, optionally with country ('Lisbon, Portugal')",
+          },
         },
         required: ["city"],
       },
@@ -709,7 +715,8 @@ export class Tools {
       if (signal?.aborted) throw e;
       return `set_user_location failed: the place lookup did not answer (${e instanceof Error ? e.message : e}).`;
     }
-    if (!place) return `set_user_location: no place called «${city}» was found. Nothing was changed.`;
+    if (!place)
+      return `set_user_location: no place called «${city}» was found. Nothing was changed.`;
     const loc: UserLocation = {
       city: place.city,
       country: place.country,

@@ -181,7 +181,8 @@ export async function getWeather(
     if (signal?.aborted) throw e;
     return `get_weather failed: the place lookup did not answer (${e instanceof Error ? e.message : e}).`;
   }
-  if (!place) return `get_weather: no place called «${where}» was found. Ask the user to repeat the place name.`;
+  if (!place)
+    return `get_weather: no place called «${where}» was found. Ask the user to repeat the place name.`;
   const url =
     `${FORECAST_URL}?latitude=${place.lat}&longitude=${place.lon}` +
     "&current=temperature_2m,apparent_temperature,weather_code,relative_humidity_2m,wind_speed_10m" +
@@ -202,12 +203,15 @@ export async function getWeather(
   const rain = first("precipitation_probability_max");
   // local patch (2026-11-27): «wie ist das Wetter morgen?» — the model kept answering
   // "tomorrow's forecast isn't available yet" because only today was returned.
-  const at = (k: string, i: number) => (Array.isArray(day[k]) ? (day[k] as unknown[])[i] : undefined);
+  const at = (k: string, i: number) =>
+    Array.isArray(day[k]) ? (day[k] as unknown[])[i] : undefined;
   const dayLine = (label: string, i: number) => {
     if (at("temperature_2m_max", i) === undefined) return "";
     const p = at("precipitation_probability_max", i);
-    return ` ${label}: high ${r0(at("temperature_2m_max", i))} °C, low ${r0(at("temperature_2m_min", i))} °C, ` +
-      `${weatherWords(at("weather_code", i))}, chance of rain ${p === undefined || p === null ? "unknown" : `${r0(p)}%`}.`;
+    return (
+      ` ${label}: high ${r0(at("temperature_2m_max", i))} °C, low ${r0(at("temperature_2m_min", i))} °C, ` +
+      `${weatherWords(at("weather_code", i))}, chance of rain ${p === undefined || p === null ? "unknown" : `${r0(p)}%`}.`
+    );
   };
   return (
     `Weather in ${name}${localTime ? ` (local time ${localTime})` : ""}: ` +
@@ -263,7 +267,10 @@ const SEARCH =
 export function searchIntent(text: string): { query: string } | null {
   const m = SEARCH.exec(text.trim());
   if (!m) return null;
-  const query = m[1]!.replace(/^(?:about|for|on|per|su)\s+/i, "").replace(/[?.!]+$/, "").trim();
+  const query = m[1]!
+    .replace(/^(?:about|for|on|per|su)\s+/i, "")
+    .replace(/[?.!]+$/, "")
+    .trim();
   return query.length >= 3 ? { query } : null;
 }
 
@@ -277,7 +284,10 @@ const CHECK =
 export function checkIntent(text: string): { query: string } | null {
   const m = CHECK.exec(text.trim());
   if (!m) return null;
-  const query = m[1]!.replace(/^(?:the|about|for|on|if|whether)\s+/i, "").replace(/[?.!]+$/, "").trim();
+  const query = m[1]!
+    .replace(/^(?:the|about|for|on|if|whether)\s+/i, "")
+    .replace(/[?.!]+$/, "")
+    .trim();
   return query.length >= 3 ? { query } : null;
 }
 
@@ -311,7 +321,6 @@ export function claimsLookup(text: string): boolean {
 // redirect hop is checked again, so the model cannot be pointed at the router, the
 // tailnet or this box's own services.
 
-
 const BROWSE_MAX_BYTES = 2_000_000;
 const BROWSE_MAX_CHARS = 4_000;
 const BROWSE_UA =
@@ -329,25 +338,41 @@ export function isPrivateIp(ip: string): boolean {
   if (p.length !== 4 || p.some((n) => !Number.isInteger(n) || n < 0 || n > 255)) return true;
   const [a, b] = p as [number, number, number, number];
   return (
-    a === 0 || a === 10 || a === 127 || (a === 169 && b === 254) ||
-    (a === 172 && b >= 16 && b <= 31) || (a === 192 && b === 168) ||
-    (a === 100 && b >= 64 && b <= 127) || a >= 224
+    a === 0 ||
+    a === 10 ||
+    a === 127 ||
+    (a === 169 && b === 254) ||
+    (a === 172 && b >= 16 && b <= 31) ||
+    (a === 192 && b === 168) ||
+    (a === 100 && b >= 64 && b <= 127) ||
+    a >= 224
   );
 }
 
 type Resolver = (host: string) => Promise<string[]>;
-const defaultResolve: Resolver = async (host) => (await lookup(host, { all: true })).map((r) => r.address);
+const defaultResolve: Resolver = async (host) =>
+  (await lookup(host, { all: true })).map((r) => r.address);
 
-export async function checkPublicUrl(raw: string, resolve: Resolver = defaultResolve): Promise<URL | string> {
+export async function checkPublicUrl(
+  raw: string,
+  resolve: Resolver = defaultResolve,
+): Promise<URL | string> {
   let u: URL;
   try {
     u = new URL(/^[a-z][a-z0-9+.-]*:\/\//i.test(raw.trim()) ? raw.trim() : `https://${raw.trim()}`);
   } catch {
     return "that is not a valid web address";
   }
-  if (u.protocol !== "http:" && u.protocol !== "https:") return "only http and https pages can be opened";
+  if (u.protocol !== "http:" && u.protocol !== "https:")
+    return "only http and https pages can be opened";
   const host = u.hostname.replace(/^\[|\]$/g, "").toLowerCase();
-  if (!host || host === "localhost" || host.endsWith(".local") || host.endsWith(".ts.net") || host.endsWith(".internal"))
+  if (
+    !host ||
+    host === "localhost" ||
+    host.endsWith(".local") ||
+    host.endsWith(".ts.net") ||
+    host.endsWith(".internal")
+  )
     return "private addresses cannot be opened";
   let ips: string[];
   try {
@@ -362,11 +387,21 @@ export async function checkPublicUrl(raw: string, resolve: Resolver = defaultRes
 export function htmlToText(html: string): { title: string; text: string } {
   const title = (html.match(/<title[^>]*>([\s\S]*?)<\/title>/i)?.[1] ?? "").trim();
   let body = html
-    .replace(/<(script|style|noscript|svg|nav|footer|header|form|iframe|template)\b[\s\S]*?<\/\1>/gi, " ")
+    .replace(
+      /<(script|style|noscript|svg|nav|footer|header|form|iframe|template)\b[\s\S]*?<\/\1>/gi,
+      " ",
+    )
     .replace(/<!--[\s\S]*?-->/g, " ")
     .replace(/<(br|\/p|\/div|\/li|\/h[1-6]|\/tr)\s*\/?>/gi, "\n")
     .replace(/<[^>]+>/g, " ");
-  const ent: Record<string, string> = { amp: "&", lt: "<", gt: ">", quot: '"', apos: "'", nbsp: " " };
+  const ent: Record<string, string> = {
+    amp: "&",
+    lt: "<",
+    gt: ">",
+    quot: '"',
+    apos: "'",
+    nbsp: " ",
+  };
   const dec = (s: string) =>
     s
       .replace(/&#(\d+);/g, (_, d) => String.fromCodePoint(Number(d)))
@@ -405,13 +440,16 @@ export async function browseUrl(
       url = await checkPublicUrl(new URL(r.headers.get("location")!, url).toString(), resolve);
       continue;
     }
-    if (!r.ok) return `browse_url: ${url.hostname} answered HTTP ${r.status}; the page could not be read (it may block automated readers).`;
+    if (!r.ok)
+      return `browse_url: ${url.hostname} answered HTTP ${r.status}; the page could not be read (it may block automated readers).`;
     const type = (r.headers.get("content-type") ?? "").toLowerCase();
     if (!type.includes("html") && !type.startsWith("text/"))
       return `browse_url: ${url.toString()} is not a readable page (${type || "unknown type"}).`;
     const buf = new Uint8Array(await r.arrayBuffer()).slice(0, BROWSE_MAX_BYTES);
     const src = new TextDecoder().decode(buf);
-    const { title, text } = type.includes("html") ? htmlToText(src) : { title: "", text: src.trim() };
+    const { title, text } = type.includes("html")
+      ? htmlToText(src)
+      : { title: "", text: src.trim() };
     if (text.length < 80)
       return `browse_url: ${url.hostname} returned almost no text (the page probably needs JavaScript). Use web_search instead.`;
     const body = text.length > BROWSE_MAX_CHARS ? `${text.slice(0, BROWSE_MAX_CHARS - 1)}…` : text;
