@@ -41,6 +41,25 @@ describe("ttsLanguageOf", () => {
     expect(ttsLanguageOf("Morgen.")).toBeNull(); // one word, no umlaut/ß
     expect(ttsLanguageOf("Schön.")).toBe("de"); // one word, but the umlaut decides
   });
+
+  test("French, Spanish and Italian never return de — they stay on Pocket (spec)", () => {
+    // the review probes: "es"/"du" used to score German and misroute the whole reply
+    expect(ttsLanguageOf("Hoy es lunes y hace frío.")).toBeNull();
+    expect(ttsLanguageOf("Le temps du matin est doux.")).toBeNull();
+    expect(ttsLanguageOf("Il fait beau aujourd'hui, avec du soleil.")).toBeNull();
+    // more fr/es/it sentences — the Romance guard forces null before any scoring
+    expect(ttsLanguageOf("Je vais au marché demain matin.")).toBeNull();
+    expect(ttsLanguageOf("Nous avons passé une très bonne soirée.")).toBeNull();
+    expect(ttsLanguageOf("Mañana voy a la playa con mis amigos.")).toBeNull();
+    expect(ttsLanguageOf("No puedo, tengo que trabajar todo el día.")).toBeNull();
+    expect(ttsLanguageOf("Oggi sono molto contento, grazie.")).toBeNull();
+    expect(ttsLanguageOf("Domani andrò al mare con gli amici.")).toBeNull();
+  });
+
+  test("dropping es/du from the German words does not weaken German detection", () => {
+    expect(ttsLanguageOf("Es regnet heute.")).toBe("de"); // "heute" carries it
+    expect(ttsLanguageOf("Du bist nicht allein.")).toBe("de"); // "nicht" carries it
+  });
 });
 
 describe("ReplyLang — per-reply stickiness", () => {
@@ -60,5 +79,11 @@ describe("ReplyLang — per-reply stickiness", () => {
     expect(reply.next("Ok.")).toBeNull(); // nothing detected yet
     expect(reply.next("明日は晴れです。")).toBe("ja");
     expect(reply.next("はい。")).toBe("ja"); // kana again — sticks
+  });
+
+  test("a French reply never picks up the German voice, even with stickiness", () => {
+    const reply = new ReplyLang();
+    expect(reply.next("Il fait beau aujourd'hui.")).toBeNull();
+    expect(reply.next("Oui, avec du soleil.")).toBeNull(); // "du" must not re-detect de
   });
 });
