@@ -19,13 +19,17 @@ const KANA = /\p{Script=Hiragana}|\p{Script=Katakana}/u;
 const HAN = /\p{Script=Han}/u;
 
 /** ≈40 high-frequency German function words (kept clear of English and Romance
- *  look-alikes — "es"/"du" are Spanish/French words too, so they are out). */
+ *  look-alikes — "es"/"du" are Spanish/French words too, so they are out).
+ *  "des" stays IN although it is also the French plural article: it is a core
+ *  German genitive ("im Laufe des Tages"), and French sentences are caught by
+ *  other, unambiguous guard words anyway. */
 const DE_WORDS = new Set([
   "der",
   "die",
   "das",
   "den",
   "dem",
+  "des",
   "und",
   "ist",
   "sind",
@@ -110,14 +114,17 @@ const EN_WORDS = new Set([
  * to Pocket, so one hit forces `null` — without the guard a Romance word that looks
  * German ("es", "du") drags the whole sentence onto the German voice, and per-reply
  * stickiness keeps it there. Only unambiguous words qualify: anything that is also a
- * German or English word ("es", "du", "sei", "per", "come", "no") stays out, and so do
- * accented spellings ("très", "mañana") — the tokenizer below never produces them.
+ * German or English word stays out — "es"/"du"/"des" (French article, German genitive),
+ * "je"/"tu"/"au"/"mais"/"elle" (French, but German too), "los"/"las" (German as well),
+ * "sei"/"per"/"come"/"no" (Italian, but German/English too) — and so do accented
+ * spellings ("très", "mañana"), which the tokenizer below never produces. Real
+ * fr/es/it sentences using those dropped words still carry a guard word here
+ * ("le/la/est/et/il/el/y/…"), so the guard fires anyway.
  */
 const ROMANCE_WORDS = new Set([
   // French
   "le",
   "les",
-  "des",
   "une",
   "est",
   "et",
@@ -125,9 +132,6 @@ const ROMANCE_WORDS = new Set([
   "pour",
   "avec",
   "il",
-  "elle",
-  "je",
-  "tu",
   "nous",
   "vous",
   "pas",
@@ -135,9 +139,7 @@ const ROMANCE_WORDS = new Set([
   "cette",
   "qui",
   "que",
-  "au",
   "aux",
-  "mais",
   "ou",
   "donc",
   "mon",
@@ -150,8 +152,6 @@ const ROMANCE_WORDS = new Set([
   // Spanish
   "el",
   "la",
-  "los",
-  "las",
   "un",
   "una",
   "y",

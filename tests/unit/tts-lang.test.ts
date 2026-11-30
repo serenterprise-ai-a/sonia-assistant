@@ -54,6 +54,23 @@ describe("ttsLanguageOf", () => {
     expect(ttsLanguageOf("No puedo, tengo que trabajar todo el día.")).toBeNull();
     expect(ttsLanguageOf("Oggi sono molto contento, grazie.")).toBeNull();
     expect(ttsLanguageOf("Domani andrò al mare con gli amici.")).toBeNull();
+    // sentences built around the German-ambiguous guard words that had to stay out
+    // ("des"/"je"/"tu"/"au"/"mais"/"elle"/"los"/"las") — the other guard words catch them
+    expect(ttsLanguageOf("Los niños juegan en el parque.")).toBeNull();
+    expect(ttsLanguageOf("Las puertas están abiertas y la luz es cálida.")).toBeNull();
+    expect(ttsLanguageOf("Elle a les yeux bleus et elle rit.")).toBeNull();
+    expect(ttsLanguageOf("Je vais au marché avec lui ce soir.")).toBeNull();
+    expect(ttsLanguageOf("Tu viens, mais il reste.")).toBeNull();
+  });
+
+  test("ordinary German sentences keep the German voice — the guard must not eat German words", () => {
+    // "des"/"je"/"los" are German too; a Romance guard that contains them sends
+    // everyday German to Pocket and the voice flips mid-reply
+    expect(ttsLanguageOf("Im Laufe des Tages wird es sonnig.")).toBe("de");
+    expect(ttsLanguageOf("Die Temperatur des Wassers liegt bei zwölf Grad.")).toBe("de");
+    expect(ttsLanguageOf("Am Ende des Monats wird es kälter.")).toBe("de");
+    expect(ttsLanguageOf("Heute ist in Zürich nicht viel los.")).toBe("de");
+    expect(ttsLanguageOf("Je nach Wind wird es kühl.")).toBe("de");
   });
 
   test("dropping es/du from the German words does not weaken German detection", () => {
@@ -79,6 +96,17 @@ describe("ReplyLang — per-reply stickiness", () => {
     expect(reply.next("Ok.")).toBeNull(); // nothing detected yet
     expect(reply.next("明日は晴れです。")).toBe("ja");
     expect(reply.next("はい。")).toBe("ja"); // kana again — sticks
+  });
+
+  test("a German reply that opens with a guard-ambiguous sentence keeps one voice", () => {
+    const reply = new ReplyLang();
+    expect(
+      [
+        "Im Laufe des Tages wird es in Zürich sonnig.",
+        "Morgen wird es mild, mit sechs Grad und leichtem Regen.",
+        "Am Ende des Tages kommt Wind auf.",
+      ].map((s) => reply.next(s)),
+    ).toEqual(["de", "de", "de"]);
   });
 
   test("a French reply never picks up the German voice, even with stickiness", () => {
