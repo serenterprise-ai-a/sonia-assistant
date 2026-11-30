@@ -244,6 +244,22 @@ export class Harness extends Assistant {
 
   private checkBargeConfirm(u: Utterance): void {
     /* Cancel the assistant for a real interruption without waiting for the turn end. */
+    // (a) CHO-1448: a long talk-over is a real interruption whatever the partials say. The
+    // echo guard flags every partial of an utterance that began while Sonia was audible,
+    // which used to suppress the word-based check (b) for the whole utterance — she then
+    // finished the old answer over the user's question (sr-zh-1, 29 Nov 18:23). speechMs
+    // counts only frames ≥ vadEndThreshold, so a cough followed by silence does not add up.
+    if (this.cfg.bargeTalkOverMs > 0 && u.speechMs >= this.cfg.bargeTalkOverMs) {
+      const partial = u.partial.trim();
+      this.log(
+        partial
+          ? `  ✋ interrupted by user (long talk-over): «${partial}»`
+          : "  ✋ interrupted by user (long talk-over)",
+      );
+      this.emit({ type: "event", text: msg(this.cfg.locale, "evt.interrupted") });
+      this.cancelResponse(true);
+      return;
+    }
     const spoken = this.resp!.spoken.join(" ");
     // local patch (echo guard): the partial is our own voice (or an ASR hallucination of
     // it) → never cancel on it; finishTurn() drops it and resumes playback
@@ -269,9 +285,13 @@ export class Harness extends Assistant {
     const text = (await u.asr.finish(this.cfg.asrFlushPadMs, undefined, signal)).trim();
     if (signal.aborted) return; // close()/🧹 while flushing: the answer must not start
     const asrMs = (now() - tEnd) * 1000;
+    // CHO-1448: the utterance crossed bargeTalkOverMs — a long talk-over is never a
+    // backchannel nor an echo, whatever the final text reads as
+    const talkOver = this.cfg.bargeTalkOverMs > 0 && u.speechMs >= this.cfg.bargeTalkOverMs;
 
     if (this.pendingApproval !== null) {
       if (!hasWords(text)) {
+        this.log("  ▶ resuming (approval pending, empty utterance)");
         this.player.resume();
         this.refreshState();
         return;
@@ -285,10 +305,11 @@ export class Harness extends Assistant {
     }
 
     // local patch (echo guard): an utterance that began while Sonia was speaking (or just
-    // after) and that is her own voice coming back must not barge in nor become a turn
+    // after) and that is her own voice coming back must not barge in nor become a turn —
+    // unless it was a long talk-over (CHO-1448): that is the user speaking, not her echo
     if (u.echoWindow && hasWords(text)) {
       const v = this.echo.verdict(text, now(), this.resp?.spoken.join(" ") ?? "");
-      if (v.echo) {
+      if (v.echo && !talkOver) {
         const why = v.reason === "overlap" ? `overlap ${Math.round(v.ratio * 100)}%` : v.reason;
         this.log(`  🔁 echo dropped: «${text}» (${why})`);
         if (this.resp && this.player.paused) this.player.resume();
@@ -312,7 +333,7 @@ export class Harness extends Assistant {
     if (respAlive && this.resp !== null) {
       const spoken = this.resp.spoken.join(" ");
       const verdict = bargeVerdict(text, spoken, this.cfg);
-      if (verdict !== "interrupt") {
+      if (verdict !== "interrupt" && !talkOver) {
         const what = msg(
           this.cfg.locale,
           verdict === "resume-echo" ? "evt.echo" : "evt.backchannel",
@@ -326,12 +347,20 @@ export class Harness extends Assistant {
         this.refreshState();
         return;
       }
-      this.log(`  ✋ interrupted by user`);
+      // a talk-over that reached bargeTalkOverMs without the mid-turn cancel firing
+      // (e.g. the reply sat in a tool round) is an interrupt even when the final text is
+      // empty or reads as echo — it is never a backchannel (CHO-1448)
+      this.log(
+        `  ✋ interrupted by user${talkOver && verdict !== "interrupt" ? " (long talk-over)" : ""}`,
+      );
       this.cancelResponse(true);
     }
 
     if (!hasWords(text) && !(this.pendingPrefix && this.gen === u.gen)) {
-      if (this.resp && this.player.paused) this.player.resume();
+      if (this.resp && this.player.paused) {
+        this.log("  ▶ resuming (empty utterance)");
+        this.player.resume();
+      }
       this.status("");
       this.emit({ type: "partial", text: "" });
       this.refreshState();

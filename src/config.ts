@@ -100,6 +100,7 @@ const RANGES: Record<string, { min?: number; max?: number }> = {
   bargeVadThreshold: { min: 0, max: 1 },
   bargeMinMs: { min: 0 },
   bargeConfirmWords: { min: 0 },
+  bargeTalkOverMs: { min: 0 },
   echoOverlap: { min: 0, max: 1 },
 };
 
@@ -257,6 +258,12 @@ export class Config {
   bargeVadThreshold = 0.7;
   bargeMinMs = 250;
   bargeConfirmWords = 3;
+  /** CHO-1448: while a barge-in holds the assistant paused, this much user VAD speech
+   *  (`Utterance.speechMs` — accumulated frames ≥ vadEndThreshold, not wall-clock) cancels
+   *  the old reply outright, even when the echo guard flags every partial (a barge
+   *  utterance always sits in the echo window). A long talk-over is a real interruption.
+   *  0 disables the rule — only the word-based confirmation (bargeConfirmWords) remains. */
+  bargeTalkOverMs = 1200;
   echoOverlap = 0.6;
   halfDuplex = false;
 
