@@ -621,11 +621,6 @@ export class RoutedTTS extends TTS {
       throw new Error(`${this.tts2Base}: ${e instanceof Error ? e.message : e}`);
     }
     clearTimeout(headersTimer);
-    if (!r.ok) {
-      throw new Error(`${this.tts2Base} HTTP ${r.status}: ${(await r.text()).slice(0, 200)}`);
-    }
-    if (!r.body) throw new Error(`${this.tts2Base}: empty body`);
-
     // the idle guard re-arms on every chunk; a stalled stream aborts the request
     let idleTimer: ReturnType<typeof setTimeout> | undefined;
     const armIdle = () => {
@@ -635,23 +630,27 @@ export class RoutedTTS extends TTS {
         TTS_IDLE_TIMEOUT_MS,
       );
     };
-    const chunks = (async function* (
-      body: ReadableStream<Uint8Array>,
-    ): AsyncGenerator<Uint8Array, void, unknown> {
-      const reader = body.getReader();
-      try {
-        for (;;) {
-          armIdle();
-          const { done, value } = await reader.read();
-          if (done) return;
-          if (value?.length) yield value;
-        }
-      } finally {
-        clearTimeout(idleTimer);
-        reader.releaseLock();
-      }
-    })(r.body);
     try {
+      if (!r.ok) {
+        throw new Error(`${this.tts2Base} HTTP ${r.status}: ${(await r.text()).slice(0, 200)}`);
+      }
+      if (!r.body) throw new Error(`${this.tts2Base}: empty body`);
+      const chunks = (async function* (
+        body: ReadableStream<Uint8Array>,
+      ): AsyncGenerator<Uint8Array, void, unknown> {
+        const reader = body.getReader();
+        try {
+          for (;;) {
+            armIdle();
+            const { done, value } = await reader.read();
+            if (done) return;
+            if (value?.length) yield value;
+          }
+        } finally {
+          clearTimeout(idleTimer);
+          reader.releaseLock();
+        }
+      })(r.body);
       for await (const data of sseData(chunks)) {
         const payload = data.trim();
         if (payload === "[DONE]") return;
