@@ -231,6 +231,7 @@ This fork runs the ChoupenClaw Sonia server on sr-zh-1. Upstream: [grigio/sonia-
 - **Honesty rule:** never claim to be checking without calling a tool. A server fallback calls the tool when the model answers a plain weather or search request without it.
 - **Interruption marker:** "[interrupted by the user]" is no longer shown to the model inside its own replies, and is stripped from output.
 - **User location and personal note:** read from `data/settings.json` (`location`, `userNote`, both git-ignored data). Nothing personal lives in the code.
+- **Unit suite without models:** the Silero model guard fails only when `CI` is set, and skips elsewhere. Upstream merges must keep it.
 
 ### Taking upstream releases
 
