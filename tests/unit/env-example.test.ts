@@ -42,9 +42,9 @@ describe(".env.example", () => {
       Object.keys(new Config() as unknown as Record<string, unknown>).map(envName),
     );
     const stray = [...documented].filter((name) => !known.has(name));
-    // ASR_PRECISION / ASR_GGUF / LLM_MODEL_PATH are read by scripts/, not by Config:
-    // they are documented on purpose and belong here as exceptions.
-    const byScripts = new Set(["ASR_PRECISION", "ASR_GGUF", "LLM_MODEL_PATH"]);
+    // ASR_PRECISION / ASR_GGUF / ASR_FAMILY / LLM_MODEL_PATH are read by scripts/, not by
+    // Config: they are documented on purpose and belong here as exceptions.
+    const byScripts = new Set(["ASR_PRECISION", "ASR_GGUF", "ASR_FAMILY", "LLM_MODEL_PATH"]);
     expect(stray.filter((name) => !byScripts.has(name))).toEqual([]);
   });
 

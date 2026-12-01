@@ -10,6 +10,7 @@ import type { ToolPayload } from "./clients/toolcards";
 import { isSafeCommand, isSensitiveCommand } from "./command-policy";
 import type { TaskInfo } from "./events";
 import { detectLocale, intlLocale, type Locale, parseLocale, t } from "./i18n";
+import type { MemoryStore } from "./memory";
 import { loadLocation, saveLocation, type UserLocation } from "./settings";
 import { runShell } from "./shell-runner";
 import type { Skills } from "./skills";
@@ -230,6 +231,34 @@ export const SCHEMAS: Record<string, unknown>[] = [
   {
     type: "function",
     function: {
+      name: "recall",
+      description:
+        "Searches the archive of earlier conversations with this user (older than what is " +
+        "in this chat). Use it when the user refers to something said before that you " +
+        "cannot see here.",
+      parameters: {
+        type: "object",
+        properties: {
+          query: {
+            type: "string",
+            description: "A few keywords to look for, in the user's language",
+          },
+          limit: {
+            type: "integer",
+            description: "How many past exchanges to return (1-10, default 5)",
+          },
+          since: {
+            type: "string",
+            description: "Optional: only exchanges from this date on (YYYY-MM-DD)",
+          },
+        },
+        required: ["query"],
+      },
+    },
+  },
+  {
+    type: "function",
+    function: {
       name: "list_skills",
       description:
         "Lists the skills the user has activated in the UI (name + what each one is for). " +
@@ -307,6 +336,8 @@ export const GATE_EXEMPT_TOOLS: ReadonlySet<string> = new Set([
   "web_search",
   "get_weather",
   "browse_url",
+  // recall only reads this user's own archive — a gate denial would cost a user round-trip
+  "recall",
 ]);
 
 /** One-line description of a tool by name — what the tool gate is shown. */
@@ -407,6 +438,10 @@ export class Tools {
   readonly minWatchS: number;
   /** Skill store (optional): powers list_skills / read_skill and the trusted-dir policy. */
   readonly skills: Skills | null;
+  /** The long-term archive (data/memory.db) behind the recall tool. Settable because the
+   *  Assistant arms it in openMemory(), which runs before/after this object exists
+   *  depending on the caller — with no store, recall answers `memory.unavailable`. */
+  memory: MemoryStore | null;
   /** The conversation as the model sees it — `read_skill` must not hand out a body twice. */
   private readonly history: () => ChatMessage[];
   private cmdSeq = 0;
@@ -435,6 +470,7 @@ export class Tools {
     epoch?: () => number;
     locale?: Locale;
     skills?: Skills | null;
+    memory?: MemoryStore | null;
     history?: () => ChatMessage[];
     log?: (msg: string) => void;
   }) {
@@ -451,6 +487,7 @@ export class Tools {
     this.chatEpoch = opts.epoch ?? (() => 0);
     this.locale = opts.locale ?? "it"; // same default as LOCALE in config.ts
     this.skills = opts.skills ?? null;
+    this.memory = opts.memory ?? null;
     this.history = opts.history ?? (() => []);
     this.log = opts.log ?? null;
   }
@@ -678,6 +715,23 @@ export class Tools {
       return notes.length
         ? notes.map((n, i) => `${i + 1}. ${n}`).join("\n")
         : t(this.locale, "note.none");
+    }
+    if (name === "recall") {
+      // only ever this process's own archive (cfg.dataDir): no path argument exists,
+      // so no call can reach another user's file. A broken store degrades to a sentence,
+      // never to a failed turn.
+      if (!this.memory) return t(this.locale, "memory.unavailable");
+      try {
+        const limit = Number(args.limit ?? 5);
+        return this.memory.recall(String(args.query ?? ""), {
+          limit: Number.isFinite(limit) ? limit : 5,
+          since: typeof args.since === "string" ? args.since : undefined,
+          timeZone: this.location().timezone, // the same source localPrompt reads
+          locale: this.locale,
+        });
+      } catch {
+        return t(this.locale, "memory.unavailable");
+      }
     }
     if (name === "list_skills") {
       if (!this.skills) return "No skills directory is configured.";

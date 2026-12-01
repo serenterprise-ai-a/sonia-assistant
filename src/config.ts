@@ -20,9 +20,16 @@ export const PI_DEFAULT_MODEL = "llamacpp/Qwen3.5-4B-MTP-Q4_K_M";
  *  spellings must never pass through. */
 export const CMD_MODES = ["off", "ask", "auto"] as const;
 export type CmdMode = (typeof CMD_MODES)[number];
-/** The spoken languages the ASR hint accepts ("" = let Voxtral detect per utterance). */
-export const ASR_LANGUAGES = ["", "en", "de", "fr", "it", "es"] as const;
+/** The spoken languages the ASR hint accepts ("" = let the ASR detect per utterance).
+ *  `th`/`ja` are honoured in `ASR_MODE=offline` only: Voxtral (streaming) has neither,
+ *  so there they stream as auto-detect (see `createAsrSession`). */
+export const ASR_LANGUAGES = ["", "en", "de", "fr", "it", "es", "th", "ja"] as const;
 export type AsrLanguage = (typeof ASR_LANGUAGES)[number];
+
+/** `auto|en|de|…` — the picker warning's list, derived so a new code can't be missing. */
+export function asrLanguageList(): string {
+  return ["auto", ...ASR_LANGUAGES.filter(Boolean)].join("|");
+}
 
 /** Exact match after trim + lowercase; `null` = not an allowed value (or not a string). */
 export function parseAsrLanguage(raw: unknown): AsrLanguage | null {
@@ -33,6 +40,11 @@ export function parseAsrLanguage(raw: unknown): AsrLanguage | null {
 
 export const DECISION_MODES = ["off", "auto", "always"] as const;
 export type DecisionMode = (typeof DECISION_MODES)[number];
+
+/** How the ASR server is talked to: Voxtral's live stream, or one WAV per utterance
+ *  (Qwen3-ASR — the live endpoint refuses it, "mode=streaming" required there). */
+export const ASR_MODES = ["streaming", "offline"] as const;
+export type AsrMode = (typeof ASR_MODES)[number];
 
 /**
  * Normalise one mode value. Case-insensitive on purpose ("ASK", "Auto" are fine).
@@ -58,6 +70,16 @@ export function normalizeDecisionMode(raw: string, log = console.warn): Decision
   if ((raw ?? "").trim())
     log(`⚠ DECISION_MODE=${raw} is not one of off|auto|always — using "auto"`);
   return "auto";
+}
+
+/** The same for ASR_MODE: a typo must not silently switch the ASR engine — "streaming"
+ *  (Voxtral) is the default and the rollback, so it is what an unknown value falls to. */
+export function normalizeAsrMode(raw: string, log = console.warn): AsrMode {
+  const v = raw.trim().toLowerCase();
+  for (const m of ASR_MODES) if (v === m) return m;
+  if ((raw ?? "").trim())
+    log(`⚠ ASR_MODE=${raw} is not one of streaming|offline — using "streaming"`);
+  return "streaming";
 }
 
 /** The Pocket TTS packs `models-download` knows (a custom TTS_VOICE_DIR needs none). */
@@ -86,6 +108,7 @@ const RANGES: Record<string, { min?: number; max?: number }> = {
   cmdTimeoutS: { min: 1 },
   cmdApprovalTimeoutS: { min: 1 },
   asrFlushPadMs: { min: 0 },
+  asrOfflineTimeoutMs: { min: 500 },
   healthPollMs: { min: 0 },
   playbackLatencyMs: { min: 0 },
   vadStartThreshold: { min: 0, max: 1 },
@@ -196,8 +219,15 @@ export class Config {
   // ── audio.cpp servers (ASR / TTS / Smart Turn) ──
   asrUrl = "http://127.0.0.1:8091";
   asrModel = "voxtral";
+  /** "streaming" = Voxtral's live endpoint (partials, early barge-in confirmation);
+   *  "offline" = buffer the utterance, POST one WAV at end of turn (Qwen3-ASR — set
+   *  ASR_MODEL=qwen3-asr and start the server with ASR_FAMILY=qwen3_asr). */
+  asrMode: AsrMode = "streaming";
   asrLanguage: AsrLanguage = "";
   asrFlushPadMs = 640;
+  /** Offline ASR's request timeout: past it the turn gives up and speaks the
+   *  "didn't catch that" fallback line instead of waiting on a dead server. */
+  asrOfflineTimeoutMs = 8000;
   ttsUrl = "http://127.0.0.1:8092";
   ttsModel = "pocket-it";
   /** Which Pocket TTS language pack (`TTS_LANG`): `english` | `german` | `italian` |
@@ -330,11 +360,18 @@ export class Config {
     // ask the judge" in the turn rules), so this is the only place the typo can be caught.
     cfg.cmdMode = normalizeCmdMode(cfg.cmdMode, log);
     cfg.decisionMode = normalizeDecisionMode(cfg.decisionMode, log);
+    cfg.asrMode = normalizeAsrMode(cfg.asrMode, log);
     const asr = parseAsrLanguage(cfg.asrLanguage);
     if (asr === null) {
-      log(`⚠ ASR_LANGUAGE=${cfg.asrLanguage} is none of auto|en|de|fr|it|es — using auto-detect`);
+      log(`⚠ ASR_LANGUAGE=${cfg.asrLanguage} is none of ${asrLanguageList()} — using auto-detect`);
       cfg.asrLanguage = "";
     } else cfg.asrLanguage = asr;
+    // Voxtral has no Thai/Japanese: in streaming mode the pick is *kept* (offline mode
+    // honours it) but streams as auto-detect — say so once, here at startup, and once
+    // per change in web.ts, not silently per utterance.
+    if (cfg.asrMode === "streaming" && (cfg.asrLanguage === "th" || cfg.asrLanguage === "ja")) {
+      log(`⚠ ASR language ${cfg.asrLanguage} is only honoured in ASR_MODE=offline — sending auto`);
+    }
     // A typo'd pack name silently serves no GGUF (the audio server starts with an
     // unknown `language`, the voices dir resolves to nothing). Named packs only; a
     // custom TTS_VOICE_DIR may want whatever it wants.
