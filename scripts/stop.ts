@@ -3,7 +3,7 @@
  * (Formerly the root-level ./stop.sh; same flags, same discovery rules, same output.)
  *
  *   bun run stop                harness web server (:8095) + its Chromium app window
- *   bun run stop --audio        … plus the three audio.cpp servers (asr/tts/turn)
+ *   bun run stop --audio        … plus the audio.cpp servers (asr/tts/turn, +tts2)
  *   bun run stop --all          … plus llama-server (systemctl --user stop llama-server)
  *   bun run stop --port 8123    a harness listening on another port (leftover test instance)
  *   bun run stop --keep-window  stop the server but leave the Chromium window open
@@ -42,7 +42,7 @@ const die: (m: string) => never = (m) => {
 };
 
 const USAGE = `bun run stop — stop what \`bun run start\` started (see scripts/stop.ts).
-  --audio        … plus the three audio.cpp servers (asr/tts/turn)
+  --audio        … plus the audio.cpp servers (asr/tts/turn, +tts2 when enabled)
   --all          … plus llama-server (systemd --user unit)
   --port 8123    a harness listening on another port (leftover test instance)
   --keep-window  stop the server but leave the Chromium window open
@@ -322,7 +322,7 @@ await stopChromium();
 await stopHarness();
 
 if (doAudio) {
-  if (dry) info("would stop the three audio.cpp servers (asr/tts/turn)");
+  if (dry) info("would stop the audio.cpp servers (asr/tts/turn, +tts2)");
   else
     spawnSync("bash", [path.join(ROOT, "scripts/start-audio-servers.sh"), "stop"], {
       stdio: "inherit",

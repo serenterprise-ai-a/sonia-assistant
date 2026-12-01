@@ -69,6 +69,7 @@ VAD runs in-process.
 |---|---|---|
 | `:8080` | `llama-server` — OpenAI-compatible LLM (external) | *you*: `systemctl --user start llama-server` |
 | `:8091` / `:8092` / `:8093` | audio.cpp **ASR** (Vulkan) / **TTS** / **Smart Turn** (CPU) | `scripts/start-audio-servers.sh start` |
+| `:8094` | audio.cpp **TTS2** — Qwen3-TTS, native-accent de/ja voices (Vulkan; optional, `TTS2_ENABLED=1`) | `scripts/start-audio-servers.sh start` |
 | `:8095` | harness web UI — `GET /`, `GET /ws` (JSON events + binary PCM both ways) | `bun run start` (`scripts/run.ts`) |
 
 ### Code layout (`src/`, Bun + TypeScript)
@@ -88,6 +89,7 @@ knob = env var), `i18n.ts` · event loop in `harness/` · model clients in `clie
 | **Qwen3.5-4B-MTP** (`Q4_K_M`) | main LLM: replies, tools, turn judge, tool gate | external `llama-server` `:8080`, Vulkan | 2.7 GiB (not fetched by this repo) |
 | **Voxtral Mini 4B Realtime 2602** (`q4_k`) | streaming ASR | audio.cpp `:8091`, Vulkan (B390 iGPU) | 2.9 GB |
 | **Pocket TTS** (`bf16`, 5 language packs, 26 voices) | streaming TTS | audio.cpp `:8092`, CPU | ~209 MiB/pack |
+| **Qwen3-TTS 1.7B Base** (`q8_0`, optional) | second TTS: native-accent de/ja voice cloning (`TTS2_ENABLED=1`) | audio.cpp `:8094`, Vulkan | 2.7 GB |
 | **Smart Turn v3.2** (`f32`) | end-of-turn classifier | audio.cpp `:8093`, CPU | 31 MB |
 | **Silero VAD v5** (`onnx`) | voice activity detection | in-process, CPU | 2.3 MB |
 | *experimental + optional*: any `pi --list-models` id | alternative LLM leg (`LLM_VIA_PI=1`); harness tools are off in this mode | `pi` CLI subprocess | — |
@@ -97,6 +99,28 @@ idempotent/resumable) from the [audio.cpp GGUF mirror](https://huggingface.co/au
 the **LLM `.gguf` is never downloaded here** — it belongs to your external llama-server.
 No dedicated GPU: ASR uses whatever Vulkan device is available (an iGPU is fine) or
 `ASR_BACKEND=cpu`; TTS, Smart Turn and the VAD are CPU-only.
+
+### Native-accent voices (Qwen3-TTS)
+
+Pocket TTS speaks every language with its one accent. With `TTS2_ENABLED=1` an optional
+second audio.cpp server — **Qwen3-TTS 1.7B Base** on `:8094` (Vulkan) — speaks the
+German and Japanese replies instead, cloning a **native** reference voice per language
+(`assets/voices/<lang>.wav` plus its exact transcript `<lang>.txt`; a missing pair means
+that language stays on Pocket — see `assets/voices/README.md`).
+
+- **Routing:** a reply sentence goes to tts2 only when its detected language is `de` or
+  `ja` *and* that reference voice exists; English and everything else stay on Pocket.
+  Short follow-ups ("Gerne!", "Ja.") keep the voice the reply started with.
+- **Fallback:** any tts2 failure (server down, timeout, stream error) speaks the
+  sentence on Pocket instead — a reply is never dropped — and a 60 s breaker keeps a
+  dead tts2 from adding a connect timeout to every sentence. tts2 is deliberately not
+  part of the online/offline orb: Pocket covers it.
+- **Setup:** `TTS2_ENABLED=1 bun run models-download` fetches
+  `Qwen3-TTS-12Hz-1.7B-Base-GGUF/qwen3-tts-12hz-1.7b-base-q8_0_v2.gguf` (2.7 GB) from the
+  [audio.cpp GGUF mirror](https://huggingface.co/audio-cpp/audio.cpp-gguf); then
+  `TTS2_ENABLED=1 scripts/start-audio-servers.sh start` brings up `:8094` next to the
+  other servers. Off by default: with `TTS2_ENABLED` unset nothing changes — no server,
+  no download, byte-identical Pocket requests.
 
 ---
 
@@ -255,6 +279,7 @@ This fork runs the ChoupenClaw Sonia server on sr-zh-1. Upstream: [grigio/sonia-
 - **Interruption marker:** "[interrupted by the user]" is no longer shown to the model inside its own replies, and is stripped from output.
 - **User location and personal note:** read from `data/settings.json` (`location`, `userNote`, both git-ignored data). Nothing personal lives in the code.
 - **Long-term memory:** every finished exchange is archived in `data/memory.db` (SQLite + FTS5, stays on this machine) and searchable via the read-only `recall` tool; the settings drawer shows the stored count and can clear it.
+- **Unit suite without models:** the Silero model guard fails only when `CI` is set, and skips elsewhere. Upstream merges must keep it.
 
 ### Taking upstream releases
 
@@ -319,6 +344,7 @@ terms** — none GPL, none re-licensed by this project:
 | `typescript`, `@types/*`, dev deps | `node_modules/` | Apache-2.0, MIT, ISC, BSD-3-Clause, CC0-1.0 |
 | **Voxtral Mini 4B Realtime 2602** (ASR) | `models/` | Apache-2.0 (Mistral AI) |
 | **Pocket TTS** (TTS + voices) | `models/` | MIT ([kyutai-labs/pocket-tts](https://github.com/kyutai-labs/pocket-tts)) |
+| **Qwen3-TTS 1.7B Base** (optional tts2) | `models/` | Apache-2.0 (Qwen) |
 | **Smart Turn v3.2** (turn classifier) | `models/` | BSD-2-Clause (pipecat-ai) |
 | **Silero VAD v5** (VAD) | `models/` | MIT ([snakers4/silero-vad](https://github.com/snakers4/silero-vad)) |
 | **Qwen3.5-4B-MTP** (main LLM `.gguf`) | *never fetched here* — external `llama-server` | see its own model card |

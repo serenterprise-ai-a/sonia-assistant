@@ -17,7 +17,10 @@ describe("runShell", () => {
 
     const bad = await runShell("exit 7", { timeoutS: 10 });
     expect(bad.rc).toBe(7);
-  });
+    // the two runShell budgets above are 10 s each — beyond bun's 5 s default per-test
+    // timeout — and the file's first /bin/bash spawn can stall under pipeline host load,
+    // so a slow-but-correct run must not be killed by the runner
+  }, 25_000);
 
   test("TIMEOUT_S kills a command that would otherwise hang forever", async () => {
     const t0 = Date.now();
