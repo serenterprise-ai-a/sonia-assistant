@@ -27,6 +27,8 @@ import { SileroVAD, VAD_FRAME } from "../../src/vad";
 
 const MODEL = path.join(ROOT, "models", "silero", "silero_vad.onnx");
 const have = fs.existsSync(MODEL);
+/** GitHub Actions sets CI=true; the ChoupenClaw pipeline does not. */
+const REQUIRE_MODEL = Boolean(process.env.CI);
 
 /** A frame of `n` samples at 16 kHz, int16 LE. */
 function frame(n: number, amp = 0): Uint8Array {
@@ -103,16 +105,24 @@ describe("SileroVAD", () => {
     expect(await b.process(slice)).toBeCloseTo(await a.process(loud), 6);
   });
 
-  it("VAD_FRAME is the 32 ms the frame loop assumes", () => {
+  test("VAD_FRAME is the 32 ms the frame loop assumes", () => {
     // 512 samples @ 16 kHz = 32 ms; `harness.ts` FRAME_MS and the preroll maths in
     // `Assistant` are both derived from this, so a change here is a breaking change
     expect(VAD_FRAME).toBe(512);
     expect((VAD_FRAME / 16000) * 1000).toBe(32);
   });
 
-  test("the model is where config.ts looks for it (or the tests above skip)", () => {
-    // makes the skip visible instead of silent: a CI run that forgot the download step
-    // shows up as "skipped", which is a different failure from "no coverage"
-    expect(have || !fs.existsSync(ROOT)).toBe(true);
-  });
+  // Three cases: model present → runs and passes. Model absent with CI set (upstream CI
+  // runs models-download first) → runs and fails, so a forgotten download step is a
+  // visible failure, not a silent skip. Model absent without CI → skipped, with the
+  // reason in the title so bun's skip list shows what to run.
+  const guard = have || REQUIRE_MODEL ? test : test.skip;
+  guard(
+    have || REQUIRE_MODEL
+      ? "the model is where config.ts looks for it"
+      : `the model is where config.ts looks for it — skipped: ${path.relative(ROOT, MODEL)} not downloaded (bun run models-download --only vad)`,
+    () => {
+      expect(have).toBe(true);
+    },
+  );
 });
