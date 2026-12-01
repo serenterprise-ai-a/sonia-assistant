@@ -19,7 +19,10 @@ import type { Locale } from "../i18n";
 /** The languages the detector can name — `AsrLanguage` without the "auto" empty string. */
 export type DetectedLanguage = Exclude<AsrLanguage, "">;
 
-const LANGS: DetectedLanguage[] = ["en", "de", "fr", "it", "es"];
+/** The languages the stopword scorer can tell apart (Latin script). The picker also
+ *  offers th/ja (CHO-1433); those are never *detected* here, only named below. */
+type StopwordLanguage = "en" | "de" | "fr" | "it" | "es";
+const LANGS: StopwordLanguage[] = ["en", "de", "fr", "it", "es"];
 
 /**
  * Very common function words per language. Collisions are left in on purpose ("in" is
@@ -27,7 +30,7 @@ const LANGS: DetectedLanguage[] = ["en", "de", "fr", "it", "es"];
  * it, so it can pad a score but never break a tie unfairly. Accented forms are kept
  * distinct ("sì" it ≠ "si" fr/es, "è" it ≠ "est" fr) — they are the strong signals.
  */
-const STOPWORDS: Record<DetectedLanguage, ReadonlySet<string>> = {
+const STOPWORDS: Record<StopwordLanguage, ReadonlySet<string>> = {
   en: new Set([
     "the",
     "and",
@@ -389,7 +392,7 @@ const count = (text: string, re: RegExp): number => text.match(re)?.length ?? 0;
 export function detectLanguage(text: string): AsrLanguage | null {
   const words = text.toLowerCase().match(WORD) ?? [];
   if (words.length < 3) return null;
-  const score: Record<DetectedLanguage, number> = { en: 0, de: 0, fr: 0, it: 0, es: 0 };
+  const score: Record<StopwordLanguage, number> = { en: 0, de: 0, fr: 0, it: 0, es: 0 };
   for (const w of words) {
     for (const lang of LANGS) if (STOPWORDS[lang].has(w)) score[lang]++;
   }
@@ -401,7 +404,7 @@ export function detectLanguage(text: string): AsrLanguage | null {
   // French word-initial elisions (l', d', j', qu'…): the letter starts the word, which
   // English contractions ("don't", "it's") never do.
   score.fr += count(lower, /(?:^|[^\p{L}])[cdjlmnqst]u?'/gu);
-  let best: DetectedLanguage | null = null;
+  let best: StopwordLanguage | null = null;
   let top = 0;
   let tie = false;
   for (const lang of LANGS) {
@@ -422,8 +425,8 @@ export function detectLanguage(text: string): AsrLanguage | null {
  * catalogue's own language, exactly like `prompt.langDefault` above it.
  */
 const LANGUAGE_NAMES: Record<Locale, Record<DetectedLanguage, string>> = {
-  en: { en: "English", de: "German", fr: "French", it: "Italian", es: "Spanish" },
-  it: { en: "inglese", de: "tedesco", fr: "francese", it: "italiano", es: "spagnolo" },
+  en: { en: "English", de: "German", fr: "French", it: "Italian", es: "Spanish", ja: "Japanese", th: "Thai" },
+  it: { en: "inglese", de: "tedesco", fr: "francese", it: "italiano", es: "spagnolo", ja: "giapponese", th: "tailandese" },
 };
 
 export function languageName(locale: Locale, lang: DetectedLanguage): string {
