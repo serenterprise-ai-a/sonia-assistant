@@ -5,7 +5,7 @@ import { once } from "node:events";
  *
  *   bun run models-download                 download whatever is missing (idempotent, resumable)
  *   bun run models-download --check         only verify: ✓/✗ per file, exit 1 if anything is missing
- *   bun run models-download --only vad      just one package: asr | tts | turn | vad
+ *   bun run models-download --only vad      just one package: asr | tts | turn | vad | tts2
  *   bun run models-download -h | --help
  *
  * `--only vad` fetches the 2.3 MB Silero file alone — everything the hermetic test suite
@@ -13,9 +13,10 @@ import { once } from "node:events";
  *
  * The file list comes from the same `Config` the harness itself reads (.env first, a real
  * environment variable always wins) plus ASR_PRECISION / TTS_PRECISION / ASR_GGUF /
- * TTS_GGUF / TURN_GGUF,
+ * TTS_GGUF / TURN_GGUF / TTS2_GGUF,
  * so ASR_MODEL / TTS_MODEL / TTS_LANG / TTS_VOICE / MODELS_DIR / VAD_MODEL decide what
  * is needed — an id nobody here can serve is reported instead of silently skipped.
+ * The tts2 package (Qwen3-TTS, ~2.7 GB) is part of the set only while TTS2_ENABLED=1.
  *
  * The LLM is NOT downloaded: the harness talks to an already-running llama-server and its
  * .gguf belongs to that service (see .env / LLM_BASE_URL); `bun run runtime-check` probes it.
@@ -69,8 +70,8 @@ const VOICES = [
 type ModelFile = { path: string; url?: string; note?: string; pkg: Pkg };
 
 /** The selectable groups of `--only` (`bun run models-download --only vad`). */
-type Pkg = "asr" | "tts" | "turn" | "vad";
-const PKGS: Pkg[] = ["asr", "tts", "turn", "vad"];
+type Pkg = "asr" | "tts" | "turn" | "vad" | "tts2";
+const PKGS: Pkg[] = ["asr", "tts", "turn", "vad", "tts2"];
 
 /** A plan entry nothing can be fetched for (`ASR_MODEL=…`) — same `pkg` as the files. */
 type Skip = { pkg: Pkg; msg: string };
@@ -232,6 +233,19 @@ function plan(cfg: Config): { files: ModelFile[]; skipped: Skip[]; modelsDir: st
     skip(
       "turn",
       `TURN_MODEL=${cfg.turnModel} — no download source known for it (add one in scripts/models-download.ts)`,
+    );
+  }
+
+  // tts2 — Qwen3-TTS 1.7B Base (optional second TTS server, native de/ja voices);
+  // part of the set only while the feature is on, so the default download is unchanged
+  if (cfg.tts2Enabled) {
+    const tts2Name = "qwen3-tts-12hz-1.7b-base-q8_0_v2.gguf";
+    add(
+      "tts2",
+      "TTS2_GGUF",
+      process.env.TTS2_GGUF,
+      path.join(modelsDir, "Qwen3-TTS-12Hz-1.7B-Base-GGUF", tts2Name),
+      `${HF}/Qwen3-TTS-12Hz-1.7B-Base-GGUF/${tts2Name}`,
     );
   }
 

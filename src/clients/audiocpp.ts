@@ -3,6 +3,8 @@
 import net from "node:net";
 import { pcm16ToWavBytes } from "../audio/wav";
 import { abortError, timeoutSignal } from "../util";
+import { sseData } from "./sse";
+import type { Tts2Voice } from "./tts-voices";
 
 type PartialCb = (text: string) => void;
 /** Failure report: ASR errors used to be a bare `console.error` in library code. */
@@ -433,8 +435,15 @@ export class TTS {
     return this.rate;
   }
 
-  /** SSE stream of `speech.audio.delta` events → PCM16 chunks. */
-  async *stream(text: string, signal?: AbortSignal): AsyncGenerator<Uint8Array, void, unknown> {
+  /** SSE stream of `speech.audio.delta` events → PCM16 chunks.
+   *  `_lang` is the reply-language hint from the harness (see `ttsLanguageOf`): a plain
+   *  Pocket TTS speaks every language with its one pack and ignores it — `RoutedTTS`
+   *  below is the one that routes on it. */
+  async *stream(
+    text: string,
+    signal?: AbortSignal,
+    _lang?: string | null,
+  ): AsyncGenerator<Uint8Array, void, unknown> {
     let r: Response;
     try {
       r = await fetch(`${this.base}/v1/audio/speech`, {
@@ -457,25 +466,211 @@ export class TTS {
     }
     if (!r.ok) throw new Error(`TTS HTTP ${r.status}: ${(await r.text()).slice(0, 300)}`);
     if (!r.body) throw new Error("TTS: empty body");
-    for await (const raw of r.body as unknown as AsyncIterable<Uint8Array>) {
-      const lines = Buffer.from(raw).toString("utf-8").split("\n");
-      for (const rawLine of lines) {
-        const line = rawLine.trim();
-        if (!line.startsWith("data:")) continue;
-        const data = line.slice(5).trim();
-        if (data === "[DONE]") return;
+    // sseData buffers lines across chunk boundaries — the previous split-on-"\n" loop
+    // had no carry-over, so a base64 delta split across two TCP reads was lost
+    for await (const data of sseData(r.body as unknown as AsyncIterable<Uint8Array>)) {
+      const payload = data.trim();
+      if (payload === "[DONE]") return;
+      let ev: Record<string, unknown>;
+      try {
+        ev = JSON.parse(payload);
+      } catch {
+        continue;
+      }
+      if (ev.type === "speech.audio.delta") {
+        yield Buffer.from(ev.audio as string, "base64");
+      } else if (ev.type === "error") {
+        throw new Error(`TTS stream error: ${payload}`);
+      }
+    }
+  }
+}
+
+// ─────────────── tts2: Qwen3-TTS router (native-accent de/ja voices) ───────────────
+
+/** How long tts2 may take to answer with response headers before the sentence falls
+ *  back to Pocket (a refused connection fails faster, on its own). */
+export const TTS_HEADERS_TIMEOUT_MS = 10_000;
+/** How long a tts2 stream may go without a single chunk before it counts as failed. */
+export const TTS_IDLE_TIMEOUT_MS = 10_000;
+/** Once tts2 fails, everything routes to Pocket for this long before the next try. */
+const TTS2_BREAKER_MS = 60_000;
+
+export type RoutedTTSOptions = {
+  /** Base URL of the second audio.cpp server (`TTS2_URL`). */
+  url: string;
+  /** Model id the tts2 server serves (`TTS2_MODEL`). */
+  model: string;
+  /** Reference voices by language (`loadTts2Voices`) — a language is on iff present. */
+  voices: Map<string, Tts2Voice>;
+  log?: (msg: string) => void;
+  /** Millisecond clock — injected by tests so the breaker can be fast-forwarded. */
+  now?: () => number;
+};
+
+/**
+ * Pocket TTS plus the optional Qwen3-TTS server: a sentence whose reply language has a
+ * reference voice (`de`, `ja`) is spoken by tts2 cloning that native voice; everything
+ * else — `en`, unknown, a missing voice, an open breaker — is Pocket, byte-identical to
+ * a plain `TTS`. Any tts2 failure before the first PCM chunk replays the same sentence
+ * on Pocket; after it, the sentence just ends (audio already out is never repeated) and
+ * the breaker sends the following sentences to Pocket for 60 s. A barge-in abort is not
+ * a failure: no fallback, no breaker, no log.
+ */
+export class RoutedTTS extends TTS {
+  private readonly tts2Base: string;
+  private readonly tts2Model: string;
+  private readonly voices: Map<string, Tts2Voice>;
+  private readonly log: (msg: string) => void;
+  private readonly clock: () => number;
+  /** False once Pocket reports a rate other than 24 kHz: no resampling, so tts2 is off
+   *  for the session (both engines output 24 kHz). */
+  private rateOk = true;
+  private breakerOpenUntil = 0;
+  private lastFailLogAt = Number.NEGATIVE_INFINITY;
+
+  constructor(baseUrl: string, model: string, voice: string, opts: RoutedTTSOptions) {
+    super(baseUrl, model, voice);
+    this.tts2Base = opts.url.replace(/\/$/, "");
+    this.tts2Model = opts.model;
+    this.voices = opts.voices;
+    this.log = opts.log ?? (() => {});
+    this.clock = opts.now ?? Date.now;
+  }
+
+  override async detectRate(): Promise<number> {
+    const rate = await super.detectRate();
+    if (rate !== 24000) {
+      this.rateOk = false;
+      this.log(`⚠ tts2 disabled: Pocket runs at ${rate} Hz, Qwen3-TTS at 24000 Hz`);
+    }
+    return rate;
+  }
+
+  override async *stream(
+    text: string,
+    signal?: AbortSignal,
+    lang?: string | null,
+  ): AsyncGenerator<Uint8Array, void, unknown> {
+    const voice = lang ? this.voices.get(lang) : undefined;
+    if (lang && voice && this.rateOk && this.clock() >= this.breakerOpenUntil) {
+      let spoke = false;
+      try {
+        for await (const pcm of this.streamQwen(text, voice, lang, signal)) {
+          spoke = true;
+          yield pcm;
+        }
+        return;
+      } catch (e) {
+        // an abort (barge-in) is not a tts2 failure: rethrow with its AbortError shape,
+        // no Pocket replay, no breaker, no log — exactly what Pocket does above
+        if (signal?.aborted) throw e;
+        this.noteFailure(e);
+        if (spoke) return; // the sentence is partly out: end it, never replay audio
+      }
+    }
+    yield* super.stream(text, signal);
+  }
+
+  /** Open the breaker and say so — at most one log line per breaker window. */
+  private noteFailure(e: unknown): void {
+    const now = this.clock();
+    this.breakerOpenUntil = now + TTS2_BREAKER_MS;
+    if (now - this.lastFailLogAt >= TTS2_BREAKER_MS) {
+      this.lastFailLogAt = now;
+      const reason = e instanceof Error ? e.message : String(e);
+      this.log(`⚠ tts2 ${this.tts2Base} failed (${reason}) — speaking via Pocket for 60 s`);
+    }
+  }
+
+  /** One sentence from the Qwen server: SSE of `speech.audio.delta` → PCM16 chunks. */
+  private async *streamQwen(
+    text: string,
+    voice: Tts2Voice,
+    lang: string,
+    signal?: AbortSignal,
+  ): AsyncGenerator<Uint8Array, void, unknown> {
+    // one controller for both guards, the caller's signal linked in: a barge-in still
+    // aborts instantly and keeps its own reason (an AbortError), a guard fires its own
+    const ctl = new AbortController();
+    const linked = signal ? AbortSignal.any([signal, ctl.signal]) : ctl.signal;
+    const headersTimer = setTimeout(
+      () => ctl.abort(new Error(`no response headers within ${TTS_HEADERS_TIMEOUT_MS / 1000} s`)),
+      TTS_HEADERS_TIMEOUT_MS,
+    );
+    let r: Response;
+    try {
+      r = await fetch(`${this.tts2Base}/v1/audio/speech`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Accept: "text/event-stream" },
+        body: JSON.stringify({
+          model: this.tts2Model,
+          input: text,
+          voice: voice.wav,
+          voice_ref: voice.wav,
+          reference_text: voice.text,
+          response_format: "pcm",
+          stream_format: "sse",
+          options: { language: lang, voice_ref: voice.wav, reference_text: voice.text },
+        }),
+        signal: linked,
+      });
+    } catch (e) {
+      clearTimeout(headersTimer);
+      if (signal?.aborted) throw e;
+      throw new Error(`${this.tts2Base}: ${e instanceof Error ? e.message : e}`);
+    }
+    clearTimeout(headersTimer);
+    // the idle guard re-arms on every chunk; a stalled stream aborts the request
+    let idleTimer: ReturnType<typeof setTimeout> | undefined;
+    const armIdle = () => {
+      clearTimeout(idleTimer);
+      idleTimer = setTimeout(
+        () => ctl.abort(new Error(`no audio within ${TTS_IDLE_TIMEOUT_MS / 1000} s`)),
+        TTS_IDLE_TIMEOUT_MS,
+      );
+    };
+    try {
+      if (!r.ok) {
+        throw new Error(`${this.tts2Base} HTTP ${r.status}: ${(await r.text()).slice(0, 200)}`);
+      }
+      if (!r.body) throw new Error(`${this.tts2Base}: empty body`);
+      const chunks = (async function* (
+        body: ReadableStream<Uint8Array>,
+      ): AsyncGenerator<Uint8Array, void, unknown> {
+        const reader = body.getReader();
+        try {
+          for (;;) {
+            armIdle();
+            const { done, value } = await reader.read();
+            if (done) return;
+            if (value?.length) yield value;
+          }
+        } finally {
+          clearTimeout(idleTimer);
+          reader.releaseLock();
+        }
+      })(r.body);
+      for await (const data of sseData(chunks)) {
+        const payload = data.trim();
+        if (payload === "[DONE]") return;
         let ev: Record<string, unknown>;
         try {
-          ev = JSON.parse(data);
+          ev = JSON.parse(payload);
         } catch {
           continue;
         }
         if (ev.type === "speech.audio.delta") {
           yield Buffer.from(ev.audio as string, "base64");
         } else if (ev.type === "error") {
-          throw new Error(`TTS stream error: ${data}`);
+          throw new Error(`${this.tts2Base} stream error: ${payload}`);
+        } else if (ev.type === "speech.audio.done") {
+          return;
         }
       }
+    } finally {
+      clearTimeout(idleTimer);
+      ctl.abort(); // release the socket however the stream ended
     }
   }
 }
