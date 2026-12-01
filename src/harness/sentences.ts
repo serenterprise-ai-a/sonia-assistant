@@ -1,6 +1,6 @@
 /** Cuts streamed LLM text into speakable chunks; the first one is cut early. */
 
-import { hasWords, normalizeSentence } from "./text";
+import { hasWords, normalizeSentence, words } from "./text";
 
 const END = /([.!?…;:]+["»)\]]?)(\s+|$)/;
 const MARKDOWN = /[*_#`>|~]+/g;
@@ -55,10 +55,23 @@ export class SentenceSplitter {
 }
 
 /**
+ * Fewest words a piece needs before it may count as a repeated sentence (CHO-1437
+ * review): the splitter also cuts at ":", ";" and newlines, so a 7-day forecast
+ * arrives as "Monday:" / "sunny." / "Tuesday:" / "sunny." — one- and two-word
+ * fragments ("sunny.", "sonnig", "Ja.", "partly cloudy.") that repeat across the
+ * days without any *sentence* being repeated, and dropping them mangled exactly the
+ * weather summaries this reply shape produces. Only a piece with at least this many
+ * words is a sentence the reply may not say twice; shorter pieces always pass.
+ */
+const MIN_SENTENCE_WORDS = 3;
+
+/**
  * Per-reply dedupe (CHO-1437): the first occurrence of a sentence is kept, a later exact
  * repeat — case- and whitespace-insensitive, see `normalizeSentence` — is dropped. One
  * instance per reply: the same sentence in a *later* reply is fine, and near-duplicates
- * (different wording) are out of scope.
+ * (different wording) are out of scope. A piece shorter than `MIN_SENTENCE_WORDS` is a
+ * fragment (a list label, a one-word condition), never a repeat candidate — and it is
+ * never entered into the set, so it cannot make a later piece "repeated" either.
  */
 export class SentenceDedupe {
   private readonly seen = new Set<string>();
@@ -67,6 +80,7 @@ export class SentenceDedupe {
   keep(sentence: string): string | null {
     const key = normalizeSentence(sentence);
     if (!key) return sentence; // no words: nothing to recognise a repeat by
+    if (words(key).length < MIN_SENTENCE_WORDS) return sentence; // a fragment, not a sentence
     if (this.seen.has(key)) return null;
     this.seen.add(key);
     return sentence;

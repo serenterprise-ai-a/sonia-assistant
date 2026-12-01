@@ -3,7 +3,11 @@
  * what the user hears first is whatever this decides is one speakable chunk.
  */
 import { describe, expect, test } from "bun:test";
-import { dedupeRepeatedSentences, SentenceSplitter } from "../../src/harness/sentences";
+import {
+  dedupeRepeatedSentences,
+  SentenceDedupe,
+  SentenceSplitter,
+} from "../../src/harness/sentences";
 import { normalizeSentence } from "../../src/harness/text";
 
 const feedAll = (s: SentenceSplitter, text: string): string[] => s.feed(text);
@@ -110,5 +114,80 @@ describe("dedupeRepeatedSentences", () => {
   test("normalizeSentence is the repeat key: lowercase, collapsed whitespace", () => {
     expect(normalizeSentence("  Es ist   SONNIG. ")).toBe("es ist sonnig.");
     expect(normalizeSentence("es ist sonnig.")).toBe(normalizeSentence("Es ist  sonnig."));
+  });
+});
+
+/**
+ * The TTS path of one reply, simulated the way `speak()` in src/harness/assistant.ts
+ * runs it: the raw stream (newlines still in it) goes through a SentenceSplitter —
+ * char by char, the finest a token stream can arrive — and every piece through the
+ * reply's one SentenceDedupe. What comes out is what the voice would say.
+ */
+const spokenPieces = (text: string): string[] => {
+  const splitter = new SentenceSplitter();
+  const dedupe = new SentenceDedupe();
+  const out: string[] = [];
+  const speak = (p: string): void => {
+    const kept = dedupe.keep(p);
+    if (kept !== null) out.push(kept);
+  };
+  for (const ch of text) for (const p of splitter.feed(ch)) speak(p);
+  for (const p of splitter.flush()) speak(p);
+  return out;
+};
+
+/** The bubble/history text of a reply: cleaned first, then deduped (assistant.ts). */
+const finalText = (raw: string): { text: string; dropped: string[] } =>
+  dedupeRepeatedSentences(SentenceSplitter.clean(raw));
+
+/**
+ * CHO-1437 review — the dedupe must drop repeated *sentences*, never repeated
+ * fragments: the splitter also cuts at ":" and newlines, so a 7-day forecast arrives
+ * as "Monday:" / "sunny." / "Tuesday:" / "sunny." and the repeated one-word condition
+ * is a list item, not a repeated sentence. A piece needs at least 3 words
+ * (`MIN_SENTENCE_WORDS`) to be a repeat candidate at all.
+ */
+describe("SentenceDedupe — fragments are never repeat candidates", () => {
+  test("a 7-day forecast keeps every day's condition, however often it repeats", () => {
+    const en = "Monday: sunny. Tuesday: sunny. Wednesday: rain, chance of rain 80%.";
+    expect(finalText(en)).toEqual({ text: en, dropped: [] });
+    expect(spokenPieces(en).join(" ")).toBe(en);
+    const de = "Montag: sonnig. Dienstag: sonnig. Mittwoch: Regen.";
+    expect(finalText(de)).toEqual({ text: de, dropped: [] });
+    expect(spokenPieces(de).join(" ")).toBe(de);
+  });
+
+  test("two-word conditions are list items too: 'partly cloudy.' is never dropped", () => {
+    const text = "Monday: partly cloudy. Tuesday: partly cloudy. Wednesday: sunny.";
+    expect(finalText(text)).toEqual({ text, dropped: [] });
+    expect(spokenPieces(text).join(" ")).toBe(text);
+  });
+
+  test("bulleted list: voice, bubble and history keep the same content", () => {
+    const raw = "Die Woche in Zürich:\n- Montag: sonnig\n- Dienstag: sonnig\n- Mittwoch: bewölkt";
+    const spoken = spokenPieces(raw);
+    // the newline cuts make "sonnig" a piece of its own twice — both are spoken
+    expect(spoken).toEqual([
+      "Die Woche in Zürich:",
+      "- Montag:",
+      "sonnig",
+      "- Dienstag:",
+      "sonnig",
+      "- Mittwoch:",
+      "bewölkt",
+    ]);
+    const final = finalText(raw);
+    expect(final.dropped).toEqual([]);
+    expect(spoken.join(" ")).toBe(final.text);
+  });
+
+  test("the journal repeat is still dropped — on the voice and in the text alike", () => {
+    const raw = "Es ist sonnig. Morgen regnet es. Es ist sonnig. Morgen regnet es.";
+    const spoken = spokenPieces(raw);
+    expect(spoken).toEqual(["Es ist sonnig.", "Morgen regnet es."]);
+    const final = finalText(raw);
+    expect(final.text).toBe("Es ist sonnig. Morgen regnet es.");
+    expect(final.dropped).toEqual(["Es ist sonnig.", "Morgen regnet es."]);
+    expect(spoken.join(" ")).toBe(final.text);
   });
 });
