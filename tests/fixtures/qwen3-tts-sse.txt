@@ -1,0 +1,10 @@
+data: {"type":"speech.audio.delta","audio":"AAEC"}
+
+data: {"type":"speech.audio.delta","audio":"AwQFBgc="}
+
+data: {"type":"speech.audio.delta","audio":"CQoL"}
+
+data: {"type":"speech.audio.delta","audio":"DA0ODw=="}
+
+data: {"type":"speech.audio.done"}
+

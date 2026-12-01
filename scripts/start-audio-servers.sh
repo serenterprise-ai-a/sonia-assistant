@@ -1,9 +1,12 @@
 #!/usr/bin/env bash
-# start-audio-servers.sh — launch the three audio.cpp servers of Stack A:
+# start-audio-servers.sh — launch the audio.cpp servers of Stack A:
 #   ASR  : Voxtral Mini 4B Realtime q4_k, streaming   (default Vulkan, :8091)
 #          ASR_PRECISION=q8_0|bf16 serves another package of the same model id
 #   TTS  : Pocket TTS Italian, streaming              (default CPU,    :8092)
 #   TURN : Smart Turn v3.2                            (default CPU,    :8093)
+#   TTS2 : Qwen3-TTS 1.7B Base, streaming (optional)  (default Vulkan, :8094)
+#          native-accent de/ja voices; only with TTS2_ENABLED=1, skipped (with a
+#          warning, never a boot failure) when its GGUF is not downloaded yet
 # The LLM is NOT started here: the harness uses the already-running llama-server (:8080).
 #
 # Build prereq: audio.cpp is vendored at vendor/audio.cpp in this repo and must be built:
@@ -15,12 +18,15 @@
 # The `start` action prints the audio.cpp version it is about to run (git tag + build);
 # each server logs to data/logs/<name>.log (pids and configs stay in data/run/).
 #
-# Usage: scripts/start-audio-servers.sh [start [asr|tts|turn ...]|stop|status]
+# Usage: scripts/start-audio-servers.sh [start [asr|tts|turn|tts2 ...]|stop|status]
 # Env:   ASR_BACKEND=vulkan TTS_BACKEND=cpu TURN_BACKEND=cpu THREADS=8
 #        ASR_PORT=8091 TTS_PORT=8092 TURN_PORT=8093
 #        ASR_PRECISION=q4_k|q8_0|bf16 TTS_PRECISION=bf16|q8_0
 #        TTS_LANG=italian|english|german|portuguese|spanish  (the Pocket TTS pack +
 #        its `language` load option; `bun run models-download` fetches it)
+#        TTS2_ENABLED=0 TTS2_PORT=8094 TTS2_BACKEND=vulkan  (the optional second TTS;
+#        1/true/yes/on enable it, same spellings as src/config.ts;
+#        TTS2_GGUF moves its model file, fetched by TTS2_ENABLED=1 bun run models-download)
 #        (a project .env is honoured too; a real environment variable always wins)
 set -euo pipefail
 
@@ -60,6 +66,17 @@ ASR_GGUF="${ASR_GGUF:-$M/Voxtral-Mini-4B-Realtime-2602-GGUF/voxtral-mini-4b-real
 TTS_GGUF="${TTS_GGUF:-$M/PocketTTS-GGUF/$TTS_LANG/pocket-tts-$TTS_LANG-$TTS_PRECISION.gguf}"
 TURN_GGUF="${TURN_GGUF:-$M/Smart-Turn-v3-GGUF/smart-turn-v3.2-f32.gguf}"
 ASR_BATCH_TOKENS="${ASR_BATCH_TOKENS:-4}"
+# tts2 — the optional second TTS server (Qwen3-TTS, native-accent de/ja voices)
+TTS2_ENABLED="${TTS2_ENABLED:-0}"
+# same truthy set as src/config.ts (BOOL_TRUE), so the harness never routes to a
+# server this script did not start; anything else means off
+case "$(printf '%s' "$TTS2_ENABLED" | tr '[:upper:]' '[:lower:]')" in
+  1|true|yes|on) TTS2_ENABLED=1 ;;
+  *) TTS2_ENABLED=0 ;;
+esac
+TTS2_BACKEND="${TTS2_BACKEND:-vulkan}"
+TTS2_PORT="${TTS2_PORT:-8094}"
+TTS2_GGUF="${TTS2_GGUF:-$M/Qwen3-TTS-12Hz-1.7B-Base-GGUF/qwen3-tts-12hz-1.7b-base-q8_0_v2.gguf}"
 
 info(){ printf "\033[1;34m[audio]\033[0m %s\n" "$*"; }
 warn(){ printf "\033[1;33m[audio]\033[0m %s\n" "$*" >&2; }
@@ -110,6 +127,18 @@ JSON
   ]
 }
 JSON
+  # tts2 is optional: its config exists only while the feature is on
+  if [[ "$TTS2_ENABLED" == "1" ]]; then
+    cat > "$RUN/tts2.json" <<JSON
+{
+  "host": "127.0.0.1", "port": $TTS2_PORT, "backend": "$TTS2_BACKEND", "device": 0,
+  "threads": $THREADS, "lazy_load": false,
+  "models": [
+    { "id": "qwen", "family": "qwen3_tts", "path": "$TTS2_GGUF", "task": "tts", "mode": "streaming" }
+  ]
+}
+JSON
+  fi
 }
 
 start_one() {  # name port
@@ -139,8 +168,8 @@ wait_ready() {  # name port
 
 stop_all() {
   local n port pid i
-  for n in asr tts turn; do
-    case "$n" in asr) port=$ASR_PORT ;; tts) port=$TTS_PORT ;; turn) port=$TURN_PORT ;; esac
+  for n in asr tts turn tts2; do
+    case "$n" in asr) port=$ASR_PORT ;; tts) port=$TTS_PORT ;; turn) port=$TURN_PORT ;; tts2) port=$TTS2_PORT ;; esac
     if [[ -f "$RUN/$n.pid" ]]; then
       kill "$(cat "$RUN/$n.pid")" 2>/dev/null && info "stopped $n" || true
       rm -f "$RUN/$n.pid"
@@ -151,8 +180,8 @@ stop_all() {
       kill "$pid" 2>/dev/null && info "stopped $n on :$port (pid $pid)" || true
     fi
   done
-  for n in asr tts turn; do
-    case "$n" in asr) port=$ASR_PORT ;; tts) port=$TTS_PORT ;; turn) port=$TURN_PORT ;; esac
+  for n in asr tts turn tts2; do
+    case "$n" in asr) port=$ASR_PORT ;; tts) port=$TTS_PORT ;; turn) port=$TURN_PORT ;; tts2) port=$TTS2_PORT ;; esac
     for i in $(seq 1 20); do
       ss -tlnH "sport = :$port" 2>/dev/null | grep -q . || break
       sleep 0.5
@@ -167,24 +196,50 @@ case "${1:-start}" in
     [[ -x "$BIN" ]] || die "missing $BIN — run: bun run fetch-and-compile-audio.cpp (or set AUDIOCPP_SERVER)"
     shift || true
     print_version
-    NAMES=("$@"); (( ${#NAMES[@]} )) || NAMES=(asr tts turn)
+    NAMES=("$@")
+    implicit=0
+    if (( ${#NAMES[@]} == 0 )); then
+      implicit=1
+      NAMES=(asr tts turn)
+      if [[ "$TTS2_ENABLED" == "1" ]]; then NAMES+=(tts2); fi
+    fi
     write_configs
+    tts2_skipped=0
     for n in "${NAMES[@]}"; do
       case "$n" in
         asr)  [[ -f "$ASR_GGUF" ]]  || die "missing $ASR_GGUF — fetch it with: bun run models-download (ASR_PRECISION=$ASR_PRECISION)";  start_one asr "$ASR_PORT" ;;
         tts)  [[ -f "$TTS_GGUF" ]]  || die "missing $TTS_GGUF — fetch it with: bun run models-download (TTS_LANG=$TTS_LANG, TTS_PRECISION=$TTS_PRECISION)";  start_one tts "$TTS_PORT" ;;
         turn) [[ -f "$TURN_GGUF" ]] || die "missing $TURN_GGUF — fetch it with: bun run models-download"; start_one turn "$TURN_PORT" ;;
-        *) die "unknown server $n (asr|tts|turn)" ;;
+        tts2)
+          if [[ -f "$TTS2_GGUF" ]]; then
+            start_one tts2 "$TTS2_PORT"
+          elif (( implicit )); then
+            # optional server in a default start: never stop Sonia from booting for it
+            warn "missing $TTS2_GGUF — skipping tts2 (fetch it with: TTS2_ENABLED=1 bun run models-download)"
+            tts2_skipped=1
+          else
+            die "missing $TTS2_GGUF — fetch it with: TTS2_ENABLED=1 bun run models-download"
+          fi ;;
+        *) die "unknown server $n (asr|tts|turn|tts2)" ;;
       esac
     done
     for n in "${NAMES[@]}"; do
-      case "$n" in asr) wait_ready asr "$ASR_PORT" ;; tts) wait_ready tts "$TTS_PORT" ;; turn) wait_ready turn "$TURN_PORT" ;; esac
+      case "$n" in
+        asr) wait_ready asr "$ASR_PORT" ;;
+        tts) wait_ready tts "$TTS_PORT" ;;
+        turn) wait_ready turn "$TURN_PORT" ;;
+        tts2) (( tts2_skipped )) || wait_ready tts2 "$TTS2_PORT" ;;
+      esac
     done
     ;;
   stop) stop_all ;;
   status)
     for p in "asr $ASR_PORT" "tts $TTS_PORT" "turn $TURN_PORT"; do
       set -- $p; printf "%-5s :%s  " "$1" "$2"; curl -s -m 2 "http://127.0.0.1:$2/health" || printf "down"; echo
-    done ;;
+    done
+    # tts2 is optional: show it when the feature is on or something occupies its port
+    if [[ "$TTS2_ENABLED" == "1" ]] || ss -tlnH "sport = :$TTS2_PORT" 2>/dev/null | grep -q .; then
+      printf "%-5s :%s  " tts2 "$TTS2_PORT"; curl -s -m 2 "http://127.0.0.1:$TTS2_PORT/health" || printf "down"; echo
+    fi ;;
   *) die "usage: $0 [start|stop|status]" ;;
 esac

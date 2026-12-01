@@ -210,6 +210,16 @@ export class Config {
   /** Voice presets of the TTS pack (`<dir>/<voice>.safetensors`) — the list behind the
    *  voice selector in the settings drawer. Empty → the Italian pack under MODELS_DIR. */
   ttsVoiceDir = "";
+  // ── second TTS server (Qwen3-TTS voice cloning, native-accent de/ja replies) ──
+  /** Master switch (`TTS2_ENABLED`): off → every reply stays on Pocket, nothing else
+   *  changes (no voice files read, no tts2 server started, no extra log lines). */
+  tts2Enabled = false;
+  tts2Url = "http://127.0.0.1:8094";
+  tts2Model = "qwen";
+  /** Reference voices for tts2 (`<lang>.wav` + `<lang>.txt` pairs — see
+   *  `assets/voices/README.md`). Empty → `<ROOT>/assets/voices`; a relative path
+   *  resolves against ROOT, as MODELS_DIR does. */
+  tts2VoicesDir = "";
   turnUrl = "http://127.0.0.1:8093";
   turnModel = "smart-turn";
   /** How often those servers are re-checked, in ms (`src/health.ts`): a dead ASR, TTS or
@@ -297,6 +307,14 @@ export class Config {
     return (
       this.ttsVoiceDir || path.join(this.modelsDir, "PocketTTS-GGUF", this.ttsLang, "embeddings")
     );
+  }
+
+  /** The tts2 reference-voice dir, resolved: TTS2_VOICES_DIR or `<ROOT>/assets/voices`.
+   *  A getter for the same reason as `ttsVoicesDir` — and so `fromEnv()` only ever sees
+   *  the raw `tts2VoicesDir` string. */
+  get tts2VoicesDirResolved(): string {
+    const d = this.tts2VoicesDir.trim();
+    return d ? path.resolve(ROOT, d) : path.join(ROOT, "assets", "voices");
   }
 
   static fromEnv(log: (msg: string) => void = console.warn): Config {

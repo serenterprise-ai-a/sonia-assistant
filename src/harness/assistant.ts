@@ -8,7 +8,7 @@ import fs from "node:fs";
 import path from "node:path";
 import type { MicSource } from "../audio/mic";
 import { Player } from "../audio/player";
-import { SmartTurn, TTS } from "../clients/audiocpp";
+import { RoutedTTS, SmartTurn, TTS } from "../clients/audiocpp";
 import {
   allowGateRetries,
   type ChatMessage,
@@ -18,6 +18,8 @@ import {
 } from "../clients/llm";
 import { type ToolPayload, toolEnd, toolStart } from "../clients/toolcards";
 import { ToolMarkupFilter } from "../clients/toolmarkup";
+import { ReplyLang } from "../clients/tts-lang";
+import { loadTts2Voices, type Tts2Voice } from "../clients/tts-voices";
 import type { Config } from "../config";
 import { type ContextState, estimateCharsPerToken, historyBudget } from "../context";
 import type { HistoryMessage, ServerEvent, StateName, TaskInfo } from "../events";
@@ -388,7 +390,20 @@ export class Assistant {
     this.llm = new LLM(this.cfg);
     this.restoreChat(); // the conversation of the previous run, ids and all
     this.applySavedVoice(); // the voice picked in the drawer last time, if the pack has it
-    this.tts = new TTS(this.cfg.ttsUrl, this.cfg.ttsModel, this.cfg.ttsVoice);
+    // tts2 (Qwen3-TTS, native-accent de/ja voices) hides behind the same `this.tts`:
+    // disabled, this is the plain Pocket client and nothing downstream changes at all
+    let tts2Voices: Map<string, Tts2Voice> | null = null;
+    if (this.cfg.tts2Enabled) {
+      tts2Voices = loadTts2Voices(this.cfg.tts2VoicesDirResolved, (m) => this.log(m));
+      this.tts = new RoutedTTS(this.cfg.ttsUrl, this.cfg.ttsModel, this.cfg.ttsVoice, {
+        url: this.cfg.tts2Url,
+        model: this.cfg.tts2Model,
+        voices: tts2Voices,
+        log: (m) => this.log(m),
+      });
+    } else {
+      this.tts = new TTS(this.cfg.ttsUrl, this.cfg.ttsModel, this.cfg.ttsVoice);
+    }
     this.turn = new SmartTurn(this.cfg.turnUrl, this.cfg.turnModel);
     const skills = new Skills({ dir: this.cfg.skillsDir, dataDir: this.cfg.dataDir });
     this.skills = skills;
@@ -450,6 +465,14 @@ export class Assistant {
         .catch((e) => this.log(`⚠ judge warmup failed: ${e instanceof Error ? e.message : e}`)),
     ]);
     this.log(`TTS  ${this.cfg.ttsUrl}  voice=${this.cfg.ttsVoice}  ${rate} Hz`);
+    if (tts2Voices) {
+      // no warmup and no health gating for tts2: a dead tts2 is not an outage (Pocket
+      // covers it), so start() never blocks on it either
+      this.log(
+        `TTS2 ${this.cfg.tts2Url}  model=${this.cfg.tts2Model}  ` +
+          `voices=${[...tts2Voices.keys()].join(",") || "none"}`,
+      );
+    }
     this.log(
       `ASR  ${this.cfg.asrUrl}  turn=${this.cfg.turnUrl}  decision=${this.cfg.decisionMode}`,
     );
@@ -1539,6 +1562,9 @@ export class Assistant {
   }
 
   private async ttsWorker(q: AsyncQueue<string | null>, signal: AbortSignal): Promise<void> {
+    // one reply = one worker run: the language detected on its first sentence sticks to
+    // the short follow-ups ("Gerne!", "Ja.") and resets with the next reply (CHO-1438)
+    const replyLang = new ReplyLang();
     for (;;) {
       // withAbort: an abort while the queue is empty must end the worker — a bare
       // `q.get()` waits forever and the response task would never settle
@@ -1546,7 +1572,10 @@ export class Assistant {
       if (s === null) return;
       this.player.beginSegment(s);
       try {
-        for await (const pcm of abortableIter(this.tts.stream(s, signal), signal)) {
+        for await (const pcm of abortableIter(
+          this.tts.stream(s, signal, replyLang.next(s)),
+          signal,
+        )) {
           this.player.enqueue(pcm);
         }
       } finally {
