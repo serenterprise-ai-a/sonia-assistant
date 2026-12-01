@@ -379,14 +379,17 @@ export class MemoryStore {
 
   /**
    * "Clear long-term memory": every exchange goes, the FTS index is rebuilt and the file
-   * VACUUMed so no deleted text survives in free pages. `meta` stays — the backfill must
-   * not re-run after a clear. Returns how many exchanges were deleted.
+   * VACUUMed so no deleted text survives in free pages. The WAL is then checkpointed
+   * (TRUNCATE): without it the deleted text would keep sitting in `memory.db-wal` for as
+   * long as the process runs — checkpoints normally happen only on close. `meta` stays —
+   * the backfill must not re-run after a clear. Returns how many exchanges were deleted.
    */
   clear(): number {
     const n = this.count();
     this.db.run(`DELETE FROM exchanges`);
     this.db.run(`INSERT INTO exchanges_fts(exchanges_fts) VALUES('rebuild')`);
     this.db.run(`VACUUM`);
+    this.db.run(`PRAGMA wal_checkpoint(TRUNCATE)`);
     return n;
   }
 

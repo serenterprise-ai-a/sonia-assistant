@@ -93,6 +93,41 @@ describe("MemoryStore", () => {
     store.close();
   });
 
+  test("clear() wipes the deleted text from memory.db AND the live WAL", () => {
+    const dir = tmp();
+    const store = new MemoryStore(path.join(dir, "memory.db"), { now: () => NOW });
+    const marker = "cho1450-marker-xq9f-il-segreto-di-wildhaus";
+    for (let i = 0; i < 20; i++) {
+      store.add({
+        ts: NOW - i * 1000,
+        userText: `${marker} domanda ${i}`,
+        replyText: `${marker} risposta ${i} ${"su ".repeat(200)}`,
+        tools: [],
+      });
+    }
+    expect(store.clear()).toBe(20);
+
+    // the process (and the store) is still running: the deleted text must not linger
+    // in the main file's free pages NOR in memory.db-wal until some later checkpoint
+    const dbFile = fs.readFileSync(path.join(dir, "memory.db"));
+    expect(dbFile.includes(Buffer.from(marker))).toBe(false);
+    const walFile = path.join(dir, "memory.db-wal");
+    const wal = fs.existsSync(walFile) ? fs.readFileSync(walFile) : Buffer.alloc(0);
+    expect(wal.length).toBe(0);
+    expect(wal.includes(Buffer.from(marker))).toBe(false);
+
+    // …and the store is still fully usable afterwards
+    store.add({
+      ts: NOW,
+      userText: "Wetter in Wildhaus",
+      replyText: "Pioggia.",
+      tools: [],
+    });
+    expect(store.recall("Wildhaus", { locale: "en" })).toContain("Wildhaus");
+    expect(store.count()).toBe(1);
+    store.close();
+  });
+
   test("ranking: an exact old match outranks newer partial ones", () => {
     const dir = tmp();
     const store = new MemoryStore(path.join(dir, "memory.db"), { now: () => NOW });
