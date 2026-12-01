@@ -34,6 +34,7 @@ experimentally, an existing `pi` executable can replace it — see [AI models us
 - **Two interchangeable LLM legs** — the endpoint (default) or, optionally, an existing `pi` executable (`LLM_VIA_PI=1`, toggled at runtime) — plus a browser app-window UI and `--cli`/`--text` terminal modes.
 - **A task banner over the chat** — every pending timer, running command and active watch, with its countdown and a ✕ that stops *that* task alone. Watches repeat a read-only command at an interval (≥ 5 s), optionally staying quiet until the output matches some text.
 - **⟲ rewind + persistent chat** — everything after the clicked line goes (later turns *and* their context, in transcript and model history alike, on both legs); the line itself and pending tasks stay. 🧹 erases the whole chat, this only the part you regret. State lives in `data/chat.json`, so a restart resumes where you left off (`CHAT_PERSIST=0` disables).
+- **Long-term memory (`recall`)** — every finished exchange is archived in `data/memory.db` (SQLite + FTS5, local only) the moment it completes, so trimming the context window never loses a conversation for good. When you refer to something from an earlier chat, Sonia searches the archive with the read-only `recall` tool. The settings drawer shows the stored count and can wipe it; 🧹 and ⟲ never touch it.
 
 ---
 
@@ -277,6 +278,28 @@ tooling already uses: `~/.pi/agent/skills` (the `pi` coding agent, the default),
 *active* is chosen per-session in the UI drawer (persisted in `data/skills.json`); inactive
 skills never reach the prompt and `read_skill` refuses them.
 
+### Long-term memory (`data/memory.db`)
+
+Beyond the 32k context window, Sonia keeps a **local conversation archive**: every finished
+exchange (your line, her reply, the names of the tools that ran, a timestamp) is appended to
+`data/memory.db` — a SQLite file with an FTS5 full-text index, written through `bun:sqlite`
+(no dependency, no cloud service, no embedding API). **Nothing leaves the machine**: the file
+sits next to `chat.json` in the git-ignored `data/` directory and is never synced, exported
+or uploaded. Tool *results* and SKILL.md bodies are not archived, only tool names; timer and
+watch announcements are not user exchanges and are not archived either.
+
+The archive is what the read-only **`recall` tool** searches when you refer to something from
+an earlier conversation that is no longer in the chat ("come l'altra volta…", "the restaurant
+I mentioned"): keyword match over FTS5, ranked by bm25 with a mild recency boost, returned as
+short dated snippets clipped so they cannot flood the context. On the first start after the
+upgrade, the existing `data/chat.json` is imported once (those rows are marked approximate,
+`~` in front of their date).
+
+Privacy controls: the settings drawer shows how many exchanges are stored and has a **"Clear
+long-term memory"** button (with a confirm) that empties the database — the only action that
+does: 🧹 clearing the chat and ⟲ rewinding deliberately leave the archive alone. To remove it
+by hand, stop Sonia and delete `data/memory.db` (plus `memory.db-wal` / `memory.db-shm`).
+
 ---
 
 ## Our changes vs upstream (serenterprise-ai-a fork)
@@ -290,6 +313,7 @@ This fork runs the ChoupenClaw Sonia server on sr-zh-1. Upstream: [grigio/sonia-
 - **Honesty rule:** never claim to be checking without calling a tool. A server fallback calls the tool when the model answers a plain weather or search request without it.
 - **Interruption marker:** "[interrupted by the user]" is no longer shown to the model inside its own replies, and is stripped from output.
 - **User location and personal note:** read from `data/settings.json` (`location`, `userNote`, both git-ignored data). Nothing personal lives in the code.
+- **Long-term memory:** every finished exchange is archived in `data/memory.db` (SQLite + FTS5, stays on this machine) and searchable via the read-only `recall` tool; the settings drawer shows the stored count and can clear it.
 - **Unit suite without models:** the Silero model guard fails only when `CI` is set, and skips elsewhere. Upstream merges must keep it.
 
 ### Taking upstream releases

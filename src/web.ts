@@ -450,6 +450,18 @@ export class WebApp {
         // rescan SKILLS_DIR: a skill may have been installed since the last hello
         this.sendJson({ type: "skills", dir: a.skillsDir(), skills: a.skillList() });
         return;
+      case "memory_info":
+        // the settings drawer's memory row, asked when it opens
+        this.sendJson({ type: "memory", count: a.memoryCount() });
+        return;
+      case "memory_clear": {
+        // the drawer's "Clear long-term memory" (the page already confirmed): the only
+        // action that empties the archive — 🧹 and ⟲ never touch it
+        const cleared = a.clearMemory();
+        a.log(`🧠 long-term memory cleared (${cleared} exchanges)`);
+        this.sendJson({ type: "memory", count: 0, cleared });
+        return;
+      }
       case "skills_set":
         a.setActiveSkills(Array.isArray(cmd.active) ? cmd.active.map(String) : []);
         return;
