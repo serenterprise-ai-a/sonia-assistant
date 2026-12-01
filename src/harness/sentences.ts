@@ -56,12 +56,11 @@ export class SentenceSplitter {
 
 /**
  * Fewest words a piece needs before it may count as a repeated sentence (CHO-1437
- * review): the splitter also cuts at ":", ";" and newlines, so a 7-day forecast
- * arrives as "Monday:" / "sunny." / "Tuesday:" / "sunny." — one- and two-word
- * fragments ("sunny.", "sonnig", "Ja.", "partly cloudy.") that repeat across the
- * days without any *sentence* being repeated, and dropping them mangled exactly the
- * weather summaries this reply shape produces. Only a piece with at least this many
- * words is a sentence the reply may not say twice; shorter pieces always pass.
+ * review): the splitter also cuts at ":", ";" and newlines, so forecast text arrives
+ * as fragments ("sunny.", "sonnig", "Ja.") that repeat across the days without any
+ * *sentence* being repeated, and dropping them mangled exactly the weather summaries
+ * this reply shape produces. Label-keying (below) already guards the list case; this
+ * floor keeps tiny standalone noise out of the repeat set too.
  */
 const MIN_SENTENCE_WORDS = 3;
 
@@ -70,38 +69,32 @@ const MIN_SENTENCE_WORDS = 3;
  * repeat — case- and whitespace-insensitive, see `normalizeSentence` — is dropped. One
  * instance per reply: the same sentence in a *later* reply is fine, and near-duplicates
  * (different wording) are out of scope. A piece shorter than `MIN_SENTENCE_WORDS` is a
- * fragment (a list label, a one-word condition), never a repeat candidate — and it is
- * never entered into the set, so it cannot make a later piece "repeated" either.
+ * fragment, never a repeat candidate — and it is never entered into the set, so it
+ * cannot make a later piece "repeated" either.
+ *
+ * The splitter cuts at ":", so a day label and its condition arrive as two pieces
+ * ("Dienstag:" / "Es bleibt trocken."). A piece that directly follows a label is that
+ * label's *value*, not a standalone sentence: it is keyed together with the label —
+ * labels stack across a list header ("Woche:" "- Montag:" "sonnig" keys as
+ * "woche: - montag: sonnig") — so "Montag: Es bleibt trocken." and "Dienstag: Es
+ * bleibt trocken." are different sentences and both stay, while the same labelled
+ * sentence twice is still dropped. The label state moves on with every piece, kept or
+ * dropped, so it tracks the stream exactly.
  */
 export class SentenceDedupe {
   private readonly seen = new Set<string>();
+  private label: string | null = null;
 
   /** The sentence to keep, or `null` when it repeats one already kept in this reply. */
   keep(sentence: string): string | null {
     const key = normalizeSentence(sentence);
     if (!key) return sentence; // no words: nothing to recognise a repeat by
-    if (words(key).length < MIN_SENTENCE_WORDS) return sentence; // a fragment, not a sentence
-    if (this.seen.has(key)) return null;
-    this.seen.add(key);
+    const full = this.label !== null ? `${this.label} ${key}` : key;
+    // a piece ending in ":" labels what follows; labels stack across a list header
+    this.label = /:\s*$/.test(key) ? full : null;
+    if (words(full).length < MIN_SENTENCE_WORDS) return sentence; // a fragment, not a sentence
+    if (this.seen.has(full)) return null;
+    this.seen.add(full);
     return sentence;
   }
-}
-
-/**
- * The final reply text with exact repeats dropped, sentence by sentence (first
- * occurrence kept). The split is the `SentenceSplitter`'s own, so the text the user
- * reads drops exactly what the TTS stream already skipped — bubble, history and voice
- * agree. Returns the dropped pieces too, for the harness' log line.
- */
-export function dedupeRepeatedSentences(text: string): { text: string; dropped: string[] } {
-  const splitter = new SentenceSplitter();
-  const pieces = [...splitter.feed(text), ...splitter.flush()];
-  const dedupe = new SentenceDedupe();
-  const kept: string[] = [];
-  const dropped: string[] = [];
-  for (const p of pieces) {
-    if (dedupe.keep(p) === null) dropped.push(p);
-    else kept.push(p);
-  }
-  return { text: kept.join(" "), dropped };
 }
