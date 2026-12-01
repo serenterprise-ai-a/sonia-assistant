@@ -34,6 +34,7 @@ experimentally, an existing `pi` executable can replace it — see [AI models us
 - **Two interchangeable LLM legs** — the endpoint (default) or, optionally, an existing `pi` executable (`LLM_VIA_PI=1`, toggled at runtime) — plus a browser app-window UI and `--cli`/`--text` terminal modes.
 - **A task banner over the chat** — every pending timer, running command and active watch, with its countdown and a ✕ that stops *that* task alone. Watches repeat a read-only command at an interval (≥ 5 s), optionally staying quiet until the output matches some text.
 - **⟲ rewind + persistent chat** — everything after the clicked line goes (later turns *and* their context, in transcript and model history alike, on both legs); the line itself and pending tasks stay. 🧹 erases the whole chat, this only the part you regret. State lives in `data/chat.json`, so a restart resumes where you left off (`CHAT_PERSIST=0` disables).
+- **Long-term memory (`recall`)** — every finished exchange is archived in `data/memory.db` (SQLite + FTS5, local only) the moment it completes, so trimming the context window never loses a conversation for good. When you refer to something from an earlier chat, Sonia searches the archive with the read-only `recall` tool. The settings drawer shows the stored count and can wipe it; 🧹 and ⟲ never touch it.
 
 ---
 
@@ -87,6 +88,7 @@ knob = env var), `i18n.ts` · event loop in `harness/` · model clients in `clie
 |---|---|---|---|
 | **Qwen3.5-4B-MTP** (`Q4_K_M`) | main LLM: replies, tools, turn judge, tool gate | external `llama-server` `:8080`, Vulkan | 2.7 GiB (not fetched by this repo) |
 | **Voxtral Mini 4B Realtime 2602** (`q4_k`) | streaming ASR | audio.cpp `:8091`, Vulkan (B390 iGPU) | 2.9 GB |
+| **Qwen3-ASR 1.7B** (`q8_0`, optional) | offline ASR — Thai/Japanese (see [Switching ASR to Qwen3-ASR](#switching-asr-to-qwen3-asr-offline)) | audio.cpp `:8091`, Vulkan | 2.5 GB (not fetched — place by hand) |
 | **Pocket TTS** (`bf16`, 5 language packs, 26 voices) | streaming TTS | audio.cpp `:8092`, CPU | ~209 MiB/pack |
 | **Qwen3-TTS 1.7B Base** (`q8_0`, optional) | second TTS: native-accent de/ja voice cloning (`TTS2_ENABLED=1`) | audio.cpp `:8094`, Vulkan | 2.7 GB |
 | **Smart Turn v3.2** (`f32`) | end-of-turn classifier | audio.cpp `:8093`, CPU | 31 MB |
@@ -194,6 +196,40 @@ lives in `data/` (git-ignored): pid files, server configs, logs, the browser pro
 notes/skills/voice choices, the settings drawer's runtime switches (`settings.json`) and
 the conversation (`chat.json`).
 
+### Switching ASR to Qwen3-ASR (offline)
+
+The default ASR is Voxtral (streaming). It ignores the spoken-language setting and
+garbles Thai and Japanese; Qwen3-ASR 1.7B transcribes them correctly, but audio.cpp
+only runs it in *offline* mode — one request per utterance instead of a live stream
+(the live endpoint refuses it). To switch, set all three in `.env`:
+
+```bash
+ASR_MODE=offline
+ASR_MODEL=qwen3-asr
+ASR_FAMILY=qwen3_asr
+```
+
+then restart the ASR server:
+
+```bash
+scripts/start-audio-servers.sh stop && scripts/start-audio-servers.sh start asr
+```
+
+The GGUF (`models/Qwen3-ASR-1.7B-GGUF/qwen3-asr-1.7b-q8_0.gguf`, 2.5 GB) is **not**
+fetched by `bun run models-download` — place it by hand. Rollback: unset the three
+keys and restart the ASR server as above — Voxtral is the default, and nothing else
+changes.
+
+Trade-offs vs Voxtral:
+
+- **No live partials** — the `🎤 …` line stays empty during the utterance; the
+  transcript appears all at once, ~1.5 s after the end of an 8 s utterance (Vulkan).
+- **No early barge-in confirmation** — with no partial to judge, an interruption is
+  decided at end of turn from the final text (`bargeVerdict`), so a barge-in takes
+  effect a moment later.
+- A dead or slow ASR server no longer hangs the turn: past `ASR_OFFLINE_TIMEOUT_MS`
+  (default 8 s) the turn answers with a spoken "didn't catch that" line.
+
 ### Barge-in on speakers
 
 On laptop speakers the mic hears the assistant's own voice, and the harness reads
@@ -242,6 +278,28 @@ tooling already uses: `~/.pi/agent/skills` (the `pi` coding agent, the default),
 *active* is chosen per-session in the UI drawer (persisted in `data/skills.json`); inactive
 skills never reach the prompt and `read_skill` refuses them.
 
+### Long-term memory (`data/memory.db`)
+
+Beyond the 32k context window, Sonia keeps a **local conversation archive**: every finished
+exchange (your line, her reply, the names of the tools that ran, a timestamp) is appended to
+`data/memory.db` — a SQLite file with an FTS5 full-text index, written through `bun:sqlite`
+(no dependency, no cloud service, no embedding API). **Nothing leaves the machine**: the file
+sits next to `chat.json` in the git-ignored `data/` directory and is never synced, exported
+or uploaded. Tool *results* and SKILL.md bodies are not archived, only tool names; timer and
+watch announcements are not user exchanges and are not archived either.
+
+The archive is what the read-only **`recall` tool** searches when you refer to something from
+an earlier conversation that is no longer in the chat ("come l'altra volta…", "the restaurant
+I mentioned"): keyword match over FTS5, ranked by bm25 with a mild recency boost, returned as
+short dated snippets clipped so they cannot flood the context. On the first start after the
+upgrade, the existing `data/chat.json` is imported once (those rows are marked approximate,
+`~` in front of their date).
+
+Privacy controls: the settings drawer shows how many exchanges are stored and has a **"Clear
+long-term memory"** button (with a confirm) that empties the database — the only action that
+does: 🧹 clearing the chat and ⟲ rewinding deliberately leave the archive alone. To remove it
+by hand, stop Sonia and delete `data/memory.db` (plus `memory.db-wal` / `memory.db-shm`).
+
 ---
 
 ## Our changes vs upstream (serenterprise-ai-a fork)
@@ -255,6 +313,7 @@ This fork runs the ChoupenClaw Sonia server on sr-zh-1. Upstream: [grigio/sonia-
 - **Honesty rule:** never claim to be checking without calling a tool. A server fallback calls the tool when the model answers a plain weather or search request without it.
 - **Interruption marker:** "[interrupted by the user]" is no longer shown to the model inside its own replies, and is stripped from output.
 - **User location and personal note:** read from `data/settings.json` (`location`, `userNote`, both git-ignored data). Nothing personal lives in the code.
+- **Long-term memory:** every finished exchange is archived in `data/memory.db` (SQLite + FTS5, stays on this machine) and searchable via the read-only `recall` tool; the settings drawer shows the stored count and can clear it.
 - **Unit suite without models:** the Silero model guard fails only when `CI` is set, and skips elsewhere. Upstream merges must keep it.
 
 ### Taking upstream releases
@@ -319,6 +378,7 @@ terms** — none GPL, none re-licensed by this project:
 | `onnxruntime-node`, `ws` (runtime deps) | `node_modules/` | MIT |
 | `typescript`, `@types/*`, dev deps | `node_modules/` | Apache-2.0, MIT, ISC, BSD-3-Clause, CC0-1.0 |
 | **Voxtral Mini 4B Realtime 2602** (ASR) | `models/` | Apache-2.0 (Mistral AI) |
+| **Qwen3-ASR 1.7B** (ASR, optional) | `models/` | Apache-2.0 ([Alibaba Qwen](https://huggingface.co/Qwen/Qwen3-ASR-1.7B)) |
 | **Pocket TTS** (TTS + voices) | `models/` | MIT ([kyutai-labs/pocket-tts](https://github.com/kyutai-labs/pocket-tts)) |
 | **Qwen3-TTS 1.7B Base** (optional tts2) | `models/` | Apache-2.0 (Qwen) |
 | **Smart Turn v3.2** (turn classifier) | `models/` | BSD-2-Clause (pipecat-ai) |

@@ -12,12 +12,12 @@
  */
 
 import readline from "node:readline";
-import { LiveTranscription } from "../clients/audiocpp";
+import { createAsrSession } from "../clients/audiocpp";
 import { t as msg } from "../i18n"; // `t` is a timestamp in the frame loop below
 import { concatBytes, sleep } from "../util";
 import { Assistant, type Utterance } from "./assistant";
 import { bargeInterrupts, bargeVerdict } from "./barge-in";
-import { isAbortError, now } from "./queues";
+import { abortableIter, isAbortError, now } from "./queues";
 import { hasWords } from "./text";
 import { checkTurnEnd } from "./turn";
 
@@ -127,12 +127,9 @@ export class Harness extends Assistant {
   startUtterance(t: number): void {
     this.gen += 1;
     const gen = this.gen;
-    const asr = new LiveTranscription(
-      this.cfg.asrUrl,
-      this.cfg.asrModel,
-      this.cfg.asrLanguage,
-      (text) => this.onPartial(gen, text),
-    );
+    // streaming (Voxtral) or offline (Qwen3-ASR) per ASR_MODE — the language is read
+    // per utterance, so a drawer pick applies from the next sentence (CHO-1416)
+    const asr = createAsrSession(this.cfg, (text) => this.onPartial(gen, text));
     const u: Utterance = {
       gen,
       asr,
@@ -214,12 +211,19 @@ export class Harness extends Assistant {
     const tail = lines.length ? `${lines.join("\n")}\n` : "";
     const text = `${this.pendingPrefix} ${u.partial}`.trim();
     let verdict: "listen" | "speak";
-    try {
-      verdict = await this.llm.decide(this.decisionPrompt, tail, text, signal);
-    } catch (e) {
-      if (isAbortError(e)) return;
-      this.log(`[decision] ${e}`);
+    if (!text) {
+      // Offline ASR has no partials, so there is nothing to judge — asking the judge
+      // about an empty string is noise. Same «speak» the judge-failure path falls back
+      // to; streaming mode never gets here (checkTurnEnd only asks with words pending).
       verdict = "speak";
+    } else {
+      try {
+        verdict = await this.llm.decide(this.decisionPrompt, tail, text, signal);
+      } catch (e) {
+        if (isAbortError(e)) return;
+        this.log(`[decision] ${e}`);
+        verdict = "speak";
+      }
     }
     if (this.utt === u && u.lastSpeech === atSpeech) {
       u.decision = verdict;
@@ -282,7 +286,9 @@ export class Harness extends Assistant {
 
   private async finishTurn(u: Utterance, reason: string, signal: AbortSignal): Promise<void> {
     const tEnd = now();
-    const text = (await u.asr.finish(this.cfg.asrFlushPadMs, undefined, signal)).trim();
+    // offline mode gets its own (shorter) request timeout; streaming keeps its 10 s default
+    const asrTimeout = this.cfg.asrMode === "offline" ? this.cfg.asrOfflineTimeoutMs : undefined;
+    const text = (await u.asr.finish(this.cfg.asrFlushPadMs, asrTimeout, signal)).trim();
     if (signal.aborted) return; // close()/🧹 while flushing: the answer must not start
     const asrMs = (now() - tEnd) * 1000;
     // CHO-1448: the utterance crossed bargeTalkOverMs — a long talk-over is never a
@@ -291,6 +297,8 @@ export class Harness extends Assistant {
 
     if (this.pendingApproval !== null) {
       if (!hasWords(text)) {
+        // an offline-ASR failure lands here too (text is ""): no fallback line over
+        // the approval question — resume and keep waiting, like any word-less turn
         this.log("  ▶ resuming (approval pending, empty utterance)");
         this.player.resume();
         this.refreshState();
@@ -302,6 +310,24 @@ export class Harness extends Assistant {
         return;
       }
       // not a yes/no → falls through as a brand-new user turn
+    }
+
+    if (u.asr.failed) {
+      // Offline ASR gave up (timeout / HTTP error): there is no text to judge and no
+      // point asking the LLM — the turn ends on a canned line instead.
+      if (this.resp !== null && u.barge) {
+        // a barge-in over a live answer: resume it rather than talk over it
+        this.log(`[asr] offline transcription failed — resuming the answer`);
+        this.player.resume();
+        this.refreshState();
+        return;
+      }
+      if (this.gen > u.gen && this.resp === null) return; // a newer utterance owns the floor
+      this.log(`[asr] offline transcription failed — fallback line`);
+      this.emit({ type: "event", text: msg(this.cfg.locale, "evt.asrFailed") });
+      await this.speakFallback(msg(this.cfg.locale, "spoken.asrFailed"), signal);
+      this.refreshState();
+      return;
     }
 
     // local patch (echo guard): an utterance that began while Sonia was speaking (or just
@@ -385,5 +411,22 @@ export class Harness extends Assistant {
         asr: asrMs.toFixed(0),
       }),
     );
+  }
+
+  /**
+   * One canned line spoken outside any response (the offline-ASR failure fallback):
+   * TTS → player only — never to the LLM, never into `history` or the chat store. The
+   * player's `onSegmentStart` stays silent for it: there is no live response to
+   * attribute the segment to (`Assistant.onSegmentStart` needs one).
+   */
+  private async speakFallback(line: string, signal: AbortSignal): Promise<void> {
+    this.player.beginSegment(line);
+    try {
+      for await (const pcm of abortableIter(this.tts.stream(line, signal), signal)) {
+        this.player.enqueue(pcm);
+      }
+    } finally {
+      this.player.endSegment();
+    }
   }
 }

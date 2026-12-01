@@ -17,6 +17,7 @@ import path from "node:path";
 import { type WebSocket, WebSocketServer } from "ws";
 import { QueueMic } from "./audio/mic";
 import {
+  asrLanguageList,
   type Config,
   normalizeCmdMode,
   normalizeDecisionMode,
@@ -449,6 +450,18 @@ export class WebApp {
         // rescan SKILLS_DIR: a skill may have been installed since the last hello
         this.sendJson({ type: "skills", dir: a.skillsDir(), skills: a.skillList() });
         return;
+      case "memory_info":
+        // the settings drawer's memory row, asked when it opens
+        this.sendJson({ type: "memory", count: a.memoryCount() });
+        return;
+      case "memory_clear": {
+        // the drawer's "Clear long-term memory" (the page already confirmed): the only
+        // action that empties the archive — 🧹 and ⟲ never touch it
+        const cleared = a.clearMemory();
+        a.log(`🧠 long-term memory cleared (${cleared} exchanges)`);
+        this.sendJson({ type: "memory", count: 0, cleared });
+        return;
+      }
       case "skills_set":
         a.setActiveSkills(Array.isArray(cmd.active) ? cmd.active.map(String) : []);
         return;
@@ -484,12 +497,17 @@ export class WebApp {
       if (lang === null) {
         a.log(
           `⚠ config: asr_language=${JSON.stringify(cmd.asr_language)} is none of ` +
-            `auto|en|de|fr|it|es — unchanged`,
+            `${asrLanguageList()} — unchanged`,
         );
       } else if (lang !== cfg.asrLanguage) {
         const was = cfg.asrLanguage;
         cfg.asrLanguage = lang; // read per utterance in Harness.startUtterance
         a.log(`🌐 ASR language → ${lang || "auto"} (was ${was || "auto"})`);
+        // Voxtral has no Thai/Japanese: the pick is kept (offline mode honours it) but
+        // streams as auto — once per change, not once per utterance
+        if (cfg.asrMode === "streaming" && (lang === "th" || lang === "ja")) {
+          a.log(`⚠ ASR language ${lang} is only honoured in ASR_MODE=offline — sending auto`);
+        }
       }
     }
     if (typeof cmd.llm_via_pi === "boolean" && cmd.llm_via_pi !== cfg.llmViaPi) {

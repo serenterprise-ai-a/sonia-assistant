@@ -102,22 +102,24 @@ describe("SettingsStore", () => {
 
 describe("asr language", () => {
   test("parseAsrLanguage accepts the allowed set and rejects the rest", () => {
-    for (const v of ["", "en", "de", "fr", "it", "es"])
+    for (const v of ["", "en", "de", "fr", "it", "es", "th", "ja"])
       expect(parseAsrLanguage(v)).toBe(v as never);
     expect(parseAsrLanguage("DE")).toBe("de");
     expect(parseAsrLanguage(" en ")).toBe("en");
-    for (const v of ["xx", "th", "ja", 42, null, undefined]) expect(parseAsrLanguage(v)).toBeNull();
+    for (const v of ["xx", "cn", 42, null, undefined]) expect(parseAsrLanguage(v)).toBeNull();
   });
 
   test("ASR_LANGUAGE env: junk warns and falls back to auto, valid passes", () => {
     const prev = process.env.ASR_LANGUAGE;
     try {
       const logs: string[] = [];
-      process.env.ASR_LANGUAGE = "th";
+      process.env.ASR_LANGUAGE = "xx";
       expect(Config.fromEnv((m) => logs.push(m)).asrLanguage).toBe("");
-      expect(logs.some((l) => l.includes("ASR_LANGUAGE=th"))).toBe(true);
+      expect(logs.some((l) => l.includes("ASR_LANGUAGE=xx"))).toBe(true);
       process.env.ASR_LANGUAGE = "DE";
       expect(Config.fromEnv(() => {}).asrLanguage).toBe("de");
+      process.env.ASR_LANGUAGE = "th"; // Thai/Japanese joined the set with Qwen3-ASR
+      expect(Config.fromEnv(() => {}).asrLanguage).toBe("th");
     } finally {
       if (prev === undefined) delete process.env.ASR_LANGUAGE;
       else process.env.ASR_LANGUAGE = prev;

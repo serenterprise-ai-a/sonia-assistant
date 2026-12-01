@@ -45,6 +45,8 @@ const it = {
   /** The mic source died / came back (pw-record gone, device unplugged). */
   "evt.micDown": "⚠ microfono interrotto: non sento nulla finché non torna",
   "evt.micBack": "✅ microfono attivo di nuovo",
+  /** Offline ASR failed (timeout/HTTP error) — the spoken fallback follows. */
+  "evt.asrFailed": "⚠ trascrizione vocale non riuscita",
 
   // ── how an approval was resolved (in parentheses after the line above) ──
   "via.click": "clic",
@@ -57,6 +59,8 @@ const it = {
   /** Last resort of a turn in which the model produced no text at all (see runResponse). */
   "spoken.noAnswer":
     "Scusa, non sono riuscito a concludere la risposta: puoi ripetermi la domanda?",
+  /** Offline ASR (Qwen3-ASR) failed — timeout/HTTP error: the turn's whole answer. */
+  "spoken.asrFailed": "Scusa, non ho capito. Puoi ripetere?",
   "announce.timerExpired": "Il {label} è scaduto.",
 
   // ── history notes (kept in the conversation, shown again after a reload) ──
@@ -178,6 +182,14 @@ const it = {
   "note.cleared": "{n} note cancellate — ",
   "note.none": "Nessuna nota.",
 
+  // ── long-term memory (data/memory.db, read by the recall tool) ──
+  /** The recall tool found nothing: the model must be able to say so honestly. */
+  "memory.none": "Nell'archivio delle conversazioni non c'è niente su «{q}».",
+  "memory.unavailable": "La memoria a lungo termine non è disponibile.",
+  /** The two speakers of an archive hit line («tu: … · Sonia: …»). */
+  "memory.you": "tu",
+  "memory.sonia": "Sonia",
+
   // ── a tool card's own meta line (pi's structured content, a gated call) ──
   // Internal states of a tool call, English in BOTH catalogues: the card's state words
   // (and the log's) never switch language, only the text around them does.
@@ -210,6 +222,8 @@ const en: Record<keyof typeof it, string> = {
   /** The mic source died / came back (pw-record gone, device unplugged). */
   "evt.micDown": "⚠ microphone lost: I hear nothing until it is back",
   "evt.micBack": "✅ microphone back",
+  /** Offline ASR failed (timeout/HTTP error) — the spoken fallback follows. */
+  "evt.asrFailed": "⚠ speech transcription failed",
 
   "via.click": "click",
   "via.unclear": "unclear reply",
@@ -218,6 +232,7 @@ const en: Record<keyof typeof it, string> = {
 
   "spoken.approveCommand": "May I run the command you see on screen? Say yes or no.",
   "spoken.noAnswer": "Sorry, I could not put an answer together — could you ask me again?",
+  "spoken.asrFailed": "Sorry, I didn't catch that. Could you say it again?",
   "announce.timerExpired": "The {label} has expired.",
 
   "hist.interrupted": "[interrupted by the user]",
@@ -309,6 +324,11 @@ const en: Record<keyof typeof it, string> = {
     "clear_notes with confirm true. For a single one, use remove_note.",
   "note.cleared": "{n} notes deleted — ",
   "note.none": "No notes.",
+
+  "memory.none": "Nothing in the archive matches «{q}».",
+  "memory.unavailable": "Long-term memory is unavailable.",
+  "memory.you": "you",
+  "memory.sonia": "Sonia",
 
   "tool.truncated": "truncated",
   "tool.gatedInfo": "denied: not requested",
@@ -403,6 +423,12 @@ const uiIt = {
     "Skill: pacchetti di istruzioni e script nella cartella delle skill. Solo quelle spuntate entrano nel contesto dell'assistente (li decidi tu, non lui).",
   "skills.empty.in": "nessuna skill in {dir}",
   "skills.empty": "nessuna skill trovata",
+
+  "ui.memory.title": "memoria a lungo termine",
+  "ui.memory.count": "{n} conversazioni archiviate",
+  "ui.memory.clear": "Cancella la memoria a lungo termine",
+  "ui.memory.confirm":
+    "Cancellare tutta la memoria a lungo termine? Le {n} conversazioni archiviate andranno perse per sempre.",
 
   "ft.input.ph": "Parla, oppure scrivi qui e premi Invio…",
   "ft.send.title": "Invia il messaggio",
@@ -533,6 +559,12 @@ const uiEn: Record<keyof typeof uiIt, string> = {
     "Skills: instruction and script packages in the skills folder. Only the ticked ones enter the assistant's context (you decide, not it).",
   "skills.empty.in": "no skills in {dir}",
   "skills.empty": "no skills found",
+
+  "ui.memory.title": "long-term memory",
+  "ui.memory.count": "{n} conversations stored",
+  "ui.memory.clear": "Clear long-term memory",
+  "ui.memory.confirm":
+    "Clear all long-term memory? The {n} stored conversations will be lost forever.",
 
   "ft.input.ph": "Speak, or type here and press Enter…",
   "ft.send.title": "Send the message",

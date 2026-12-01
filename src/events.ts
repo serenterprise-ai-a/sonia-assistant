@@ -124,6 +124,9 @@ export type ServerEvent =
    * line missing from it, so the two stay in step whatever had been rendered.
    */
   | { type: "chat_rewound"; ok: boolean; history: HistoryMessage[] }
+  /** The settings drawer's long-term-memory row: how many exchanges the archive holds;
+   *  `cleared` answers a `memory_clear` (how many were just deleted, count is then 0). */
+  | { type: "memory"; count: number; cleared?: number }
   | { type: "event"; text: string }
   | { type: "tasks"; tasks: TaskInfo[] } // the banner: sent whole, on every change
   | ToolEvent
@@ -166,6 +169,8 @@ export type ClientCommand =
   | { type: "model"; model: string }
   | { type: "models_refresh"; force?: boolean }
   | { type: "skills_refresh" } // rescan SKILLS_DIR (a skill may have been installed)
+  | { type: "memory_info" } // the drawer's memory row wants the stored-exchanges count
+  | { type: "memory_clear" } // "Clear long-term memory" (the page confirmed already)
   | { type: "task_cancel"; id: string } // ✕ on one chip of the banner
   | { type: "skills_set"; active: string[] } // the checkbox list the user just picked
   | {
