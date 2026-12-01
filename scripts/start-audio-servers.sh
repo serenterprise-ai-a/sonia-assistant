@@ -2,6 +2,8 @@
 # start-audio-servers.sh — launch the audio.cpp servers of Stack A:
 #   ASR  : Voxtral Mini 4B Realtime q4_k, streaming   (default Vulkan, :8091)
 #          ASR_PRECISION=q8_0|bf16 serves another package of the same model id
+#          ASR_FAMILY=qwen3_asr serves Qwen3-ASR 1.7B instead (offline mode — pair it
+#          with ASR_MODE=offline + ASR_MODEL=qwen3-asr in .env, see the README)
 #   TTS  : Pocket TTS Italian, streaming              (default CPU,    :8092)
 #   TURN : Smart Turn v3.2                            (default CPU,    :8093)
 #   TTS2 : Qwen3-TTS 1.7B Base, streaming (optional)  (default Vulkan, :8094)
@@ -21,6 +23,7 @@
 # Usage: scripts/start-audio-servers.sh [start [asr|tts|turn|tts2 ...]|stop|status]
 # Env:   ASR_BACKEND=vulkan TTS_BACKEND=cpu TURN_BACKEND=cpu THREADS=8
 #        ASR_PORT=8091 TTS_PORT=8092 TURN_PORT=8093
+#        ASR_FAMILY=voxtral_realtime|qwen3_asr  (the ASR engine; qwen3_asr is offline-only)
 #        ASR_PRECISION=q4_k|q8_0|bf16 TTS_PRECISION=bf16|q8_0
 #        TTS_LANG=italian|english|german|portuguese|spanish  (the Pocket TTS pack +
 #        its `language` load option; `bun run models-download` fetches it)
@@ -62,7 +65,7 @@ THREADS="${THREADS:-8}"
 TTS_PRECISION="${TTS_PRECISION:-bf16}"
 TTS_LANG="${TTS_LANG:-italian}"
 ASR_PRECISION="${ASR_PRECISION:-q4_k}"
-ASR_GGUF="${ASR_GGUF:-$M/Voxtral-Mini-4B-Realtime-2602-GGUF/voxtral-mini-4b-realtime-2602-$ASR_PRECISION.gguf}"
+ASR_FAMILY="${ASR_FAMILY:-voxtral_realtime}"
 TTS_GGUF="${TTS_GGUF:-$M/PocketTTS-GGUF/$TTS_LANG/pocket-tts-$TTS_LANG-$TTS_PRECISION.gguf}"
 TURN_GGUF="${TURN_GGUF:-$M/Smart-Turn-v3-GGUF/smart-turn-v3.2-f32.gguf}"
 ASR_BATCH_TOKENS="${ASR_BATCH_TOKENS:-4}"
@@ -82,6 +85,20 @@ info(){ printf "\033[1;34m[audio]\033[0m %s\n" "$*"; }
 warn(){ printf "\033[1;33m[audio]\033[0m %s\n" "$*" >&2; }
 die(){ printf "\033[1;31m[err]\033[0m %s\n" "$*" >&2; exit 1; }
 
+# The ASR engine and its model file (after die(): an unknown family is fatal here).
+case "$ASR_FAMILY" in
+  voxtral_realtime)
+    ASR_GGUF="${ASR_GGUF:-$M/Voxtral-Mini-4B-Realtime-2602-GGUF/voxtral-mini-4b-realtime-2602-$ASR_PRECISION.gguf}"
+    ;;
+  qwen3_asr)
+    # one published package (q8_0): ASR_PRECISION does not apply; an explicit ASR_GGUF wins
+    ASR_GGUF="${ASR_GGUF:-$M/Qwen3-ASR-1.7B-GGUF/qwen3-asr-1.7b-q8_0.gguf}"
+    ;;
+  *)
+    die "ASR_FAMILY=$ASR_FAMILY is not supported — use voxtral_realtime (default) or qwen3_asr"
+    ;;
+esac
+
 # Which audio.cpp is this? — the tag the vendored source sits at plus the binary's own
 # `--version` (commit, compiler, backends). Printed by `start`, i.e. by `bun run start` too.
 print_version() {
@@ -94,7 +111,22 @@ print_version() {
 }
 
 write_configs() {
-  cat > "$RUN/asr.json" <<JSON
+  if [[ "$ASR_FAMILY" == "qwen3_asr" ]]; then
+    # Qwen3-ASR runs offline-only: no session_options, no streaming (the live endpoint
+    # refuses it). Same backend/port/threads as the Voxtral block.
+    cat > "$RUN/asr.json" <<JSON
+{
+  "host": "127.0.0.1", "port": $ASR_PORT, "backend": "$ASR_BACKEND", "device": 0,
+  "threads": $THREADS, "lazy_load": false, "busy_timeout_ms": 0,
+  "live_ingest": { "total_timeout_ms": 0, "idle_timeout_ms": 60000 },
+  "models": [
+    { "id": "qwen3-asr", "family": "qwen3_asr", "path": "$ASR_GGUF",
+      "task": "asr", "mode": "offline" }
+  ]
+}
+JSON
+  else
+    cat > "$RUN/asr.json" <<JSON
 {
   "host": "127.0.0.1", "port": $ASR_PORT, "backend": "$ASR_BACKEND", "device": 0,
   "threads": $THREADS, "lazy_load": false, "busy_timeout_ms": 0,
@@ -106,6 +138,7 @@ write_configs() {
   ]
 }
 JSON
+  fi
   cat > "$RUN/tts.json" <<JSON
 {
   "host": "127.0.0.1", "port": $TTS_PORT, "backend": "$TTS_BACKEND", "device": 0,
@@ -207,7 +240,14 @@ case "${1:-start}" in
     tts2_skipped=0
     for n in "${NAMES[@]}"; do
       case "$n" in
-        asr)  [[ -f "$ASR_GGUF" ]]  || die "missing $ASR_GGUF — fetch it with: bun run models-download (ASR_PRECISION=$ASR_PRECISION)";  start_one asr "$ASR_PORT" ;;
+        asr)
+          if [[ ! -f "$ASR_GGUF" ]]; then
+            if [[ "$ASR_FAMILY" == "qwen3_asr" ]]; then
+              die "missing $ASR_GGUF — no models-download source for Qwen3-ASR: place the GGUF there by hand (see README «Switching ASR to Qwen3-ASR (offline)»)"
+            fi
+            die "missing $ASR_GGUF — fetch it with: bun run models-download (ASR_PRECISION=$ASR_PRECISION)"
+          fi
+          start_one asr "$ASR_PORT" ;;
         tts)  [[ -f "$TTS_GGUF" ]]  || die "missing $TTS_GGUF — fetch it with: bun run models-download (TTS_LANG=$TTS_LANG, TTS_PRECISION=$TTS_PRECISION)";  start_one tts "$TTS_PORT" ;;
         turn) [[ -f "$TURN_GGUF" ]] || die "missing $TURN_GGUF — fetch it with: bun run models-download"; start_one turn "$TURN_PORT" ;;
         tts2)

@@ -39,7 +39,7 @@ import { classifyYesNo, hasInterruptMarker, hasWords, stripInterruptMarkers } fr
 
 export type Utterance = {
   gen: number;
-  asr: import("../clients/audiocpp").LiveTranscription;
+  asr: import("../clients/audiocpp").AsrSession;
   tStart: number;
   lastSpeech: number;
   audio: Uint8Array[]; // chunks; concatenated on demand (Smart Turn)
@@ -493,11 +493,12 @@ export class Assistant {
   /** First live session allocates the Vulkan graphs (~seconds): do it now. */
   private async warmupAsr(): Promise<void> {
     if (!this.mic) return;
-    const { LiveTranscription } = await import("../clients/audiocpp");
-    const lt = new LiveTranscription(this.cfg.asrUrl, this.cfg.asrModel, this.cfg.asrLanguage);
-    await lt.open();
-    lt.send(new Uint8Array(16000 * 2));
-    await lt.finish(0, 60_000);
+    const { createAsrSession } = await import("../clients/audiocpp");
+    const asr = createAsrSession(this.cfg);
+    await asr.open();
+    asr.send(new Uint8Array(16000 * 2)); // 1 s of silence
+    // offline mode: the one POST also warms the Vulkan graphs; the transcript is ignored
+    await asr.finish(0, 60_000);
   }
 
   async close(): Promise<void> {

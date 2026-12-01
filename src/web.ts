@@ -17,6 +17,7 @@ import path from "node:path";
 import { type WebSocket, WebSocketServer } from "ws";
 import { QueueMic } from "./audio/mic";
 import {
+  asrLanguageList,
   type Config,
   normalizeCmdMode,
   normalizeDecisionMode,
@@ -484,12 +485,17 @@ export class WebApp {
       if (lang === null) {
         a.log(
           `⚠ config: asr_language=${JSON.stringify(cmd.asr_language)} is none of ` +
-            `auto|en|de|fr|it|es — unchanged`,
+            `${asrLanguageList()} — unchanged`,
         );
       } else if (lang !== cfg.asrLanguage) {
         const was = cfg.asrLanguage;
         cfg.asrLanguage = lang; // read per utterance in Harness.startUtterance
         a.log(`🌐 ASR language → ${lang || "auto"} (was ${was || "auto"})`);
+        // Voxtral has no Thai/Japanese: the pick is kept (offline mode honours it) but
+        // streams as auto — once per change, not once per utterance
+        if (cfg.asrMode === "streaming" && (lang === "th" || lang === "ja")) {
+          a.log(`⚠ ASR language ${lang} is only honoured in ASR_MODE=offline — sending auto`);
+        }
       }
     }
     if (typeof cmd.llm_via_pi === "boolean" && cmd.llm_via_pi !== cfg.llmViaPi) {

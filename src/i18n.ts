@@ -45,6 +45,8 @@ const it = {
   /** The mic source died / came back (pw-record gone, device unplugged). */
   "evt.micDown": "⚠ microfono interrotto: non sento nulla finché non torna",
   "evt.micBack": "✅ microfono attivo di nuovo",
+  /** Offline ASR failed (timeout/HTTP error) — the spoken fallback follows. */
+  "evt.asrFailed": "⚠ trascrizione vocale non riuscita",
 
   // ── how an approval was resolved (in parentheses after the line above) ──
   "via.click": "clic",
@@ -57,6 +59,8 @@ const it = {
   /** Last resort of a turn in which the model produced no text at all (see runResponse). */
   "spoken.noAnswer":
     "Scusa, non sono riuscito a concludere la risposta: puoi ripetermi la domanda?",
+  /** Offline ASR (Qwen3-ASR) failed — timeout/HTTP error: the turn's whole answer. */
+  "spoken.asrFailed": "Scusa, non ho capito. Puoi ripetere?",
   "announce.timerExpired": "Il {label} è scaduto.",
 
   // ── history notes (kept in the conversation, shown again after a reload) ──
@@ -210,6 +214,8 @@ const en: Record<keyof typeof it, string> = {
   /** The mic source died / came back (pw-record gone, device unplugged). */
   "evt.micDown": "⚠ microphone lost: I hear nothing until it is back",
   "evt.micBack": "✅ microphone back",
+  /** Offline ASR failed (timeout/HTTP error) — the spoken fallback follows. */
+  "evt.asrFailed": "⚠ speech transcription failed",
 
   "via.click": "click",
   "via.unclear": "unclear reply",
@@ -218,6 +224,7 @@ const en: Record<keyof typeof it, string> = {
 
   "spoken.approveCommand": "May I run the command you see on screen? Say yes or no.",
   "spoken.noAnswer": "Sorry, I could not put an answer together — could you ask me again?",
+  "spoken.asrFailed": "Sorry, I didn't catch that. Could you say it again?",
   "announce.timerExpired": "The {label} has expired.",
 
   "hist.interrupted": "[interrupted by the user]",
