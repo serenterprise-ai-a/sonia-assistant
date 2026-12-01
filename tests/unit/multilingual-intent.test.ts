@@ -15,11 +15,17 @@ describe("multilingual intents (2026-11-27 German weather loop)", () => {
     expect(forcedTool("prüf mal ob der Zug Verspätung hat")?.soft).toBe(true);
   });
   test("the logged English claims are detected", () => {
-    expect(claimsLookup("I’m checking the weather in Zurich for tomorrow — just a moment.")).toBe(true);
-    expect(claimsLookup("I'm still here — let me check the weather in Zurich for tomorrow.")).toBe(true);
+    expect(claimsLookup("I’m checking the weather in Zurich for tomorrow — just a moment.")).toBe(
+      true,
+    );
+    expect(claimsLookup("I'm still here — let me check the weather in Zurich for tomorrow.")).toBe(
+      true,
+    );
     expect(claimsLookup("It’s 0 degrees Celsius in Zurich, overcast.")).toBe(false);
   });
   test("a claim's own text gives the place when the user named none", () => {
-    expect(weatherIntent("I'll check the weather in Zurich for tomorrow right away.")?.location).toBe("Zurich");
+    expect(
+      weatherIntent("I'll check the weather in Zurich for tomorrow right away.")?.location,
+    ).toBe("Zurich");
   });
 });

@@ -50,6 +50,9 @@ describe("TTS.stream — a server that is not there", () => {
     } catch (e) {
       err = e;
     }
+    // the never-answering handler leaves the request socket open, and close() waits
+    // for open connections — drop them first so the teardown cannot hang
+    srv.closeAllConnections();
     await new Promise<void>((r) => srv.close(() => r()));
 
     expect(err).not.toBeNull();
