@@ -190,6 +190,14 @@ export class Config {
   llmBaseUrl = "http://127.0.0.1:8080/v1";
   llmApiKey = "";
   llmModel = "Qwen3.5-4B-MTP-Q4_K_M";
+  /**
+   * The `LLM_MODEL` value `.env` gave us, captured by `fromEnv()` *before* `settings.json`
+   * may override `llmModel` — the "back to the default" target when a saved model pick is
+   * no longer installed, and the comparison that decides whether a pick is worth
+   * persisting at all. Not an env knob itself: `declare` keeps it out of the
+   * `fromEnv()` loop (and out of `.env.example`) until `fromEnv()` sets it.
+   */
+  declare llmModelDefault: string;
   llmMaxTokens = 400;
   llmTemperature = 0.7;
   llmEnableTools = true;
@@ -211,6 +219,11 @@ export class Config {
   piThinking = "medium";
   piCwd = path.join(ROOT, "data", "pi");
   piTimeoutS = 300;
+
+  /** Directory of the GPU lock files (`gpu.owner`, `gpu.owner.d/`) `gpu-run` writes on the
+   *  GPU host: a model switch is refused while a job holds the GPU (see `src/gpu-lock.ts`).
+   *  Empty = no lock check. */
+  gpuLockDir = "/run/lock";
 
   // ── local shell commands (run_command tool) ──
   cmdMode: "off" | "ask" | "auto" = "auto";
@@ -391,6 +404,9 @@ export class Config {
     // PI_MODEL is also pi's *own* ambient variable: a bare "name" next to PI_PROVIDER must
     // not hijack ours (ours is always the full "provider/id").
     if (cfg.piModel && !cfg.piModel.includes("/")) cfg.piModel = PI_DEFAULT_MODEL;
+    // The .env default of the chat model, captured before SettingsStore.apply() may
+    // override `llmModel` with a saved pick (a `declare`d field: the loop above never saw it).
+    cfg.llmModelDefault = cfg.llmModel;
     // LOCALE may be `it_IT.UTF-8` and may be junk: `locale` is one of ours either way
     cfg.locale = normalizeLocale(cfg.locale);
     return cfg;
