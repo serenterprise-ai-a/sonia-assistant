@@ -85,6 +85,39 @@ describe("ThinkTagFilter", () => {
     expect(run(chunks).every((p) => p.kind === "reasoning")).toBe(true);
   });
 
+  test("an Ollama-shaped inline think stream, tag split mid-chunk: no reasoning in the text", () => {
+    // how a thinking model's `content` arrives from Ollama's /v1 when it reasons inline:
+    // small deltas, the tags cut anywhere
+    const chunks = [
+      "<th",
+      "ink>",
+      "Devo capire",
+      " cosa chiede",
+      " l'utente…",
+      "</thi",
+      "nk>",
+      "Ecco la",
+      " risposta.",
+    ];
+    const parts = run(chunks);
+    expect(
+      parts
+        .filter((p) => p.kind === "text")
+        .map((p) => p.text)
+        .join(""),
+    ).toBe("Ecco la risposta.");
+    expect(
+      parts
+        .filter((p) => p.kind === "reasoning")
+        .map((p) => p.text)
+        .join(""),
+    ).toBe("Devo capire cosa chiede l'utente…");
+    // and no emitted text part carries a tag fragment
+    for (const p of parts.filter((p) => p.kind === "text")) {
+      expect(p.text).not.toMatch(/think|<|>/);
+    }
+  });
+
   test("flush drops an unfinished tag", () => {
     const f = new ThinkTagFilter();
     const out = [...f.feed("Risposta <"), ...f.flush()];

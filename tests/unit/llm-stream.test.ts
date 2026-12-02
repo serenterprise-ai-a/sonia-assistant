@@ -109,6 +109,96 @@ describe("LLM.stream — reasoning", () => {
       fake.request.restore();
     }
   });
+
+  test("Ollama's delta.reasoning chunks are reasoning, never spoken text", async () => {
+    // Ollama's /v1 streams a thinking model as `delta.reasoning` chunks, then `delta.content`
+    const items = await collect(cfg, [
+      { reasoning: "L'utente saluta. " },
+      { reasoning: "Rispondo breve." },
+      { content: "Ciao!" },
+      { content: " Come va?" },
+    ]);
+    expect(items.map((i) => i.kind)).toEqual(["reasoning", "reasoning", "text", "text"]);
+    expect(
+      items
+        .filter((i) => i.kind === "text")
+        .map((i) => (i as { text: string }).text)
+        .join(""),
+    ).toBe("Ciao! Come va?");
+    expect(
+      items
+        .filter((i) => i.kind === "reasoning")
+        .map((i) => (i as { text: string }).text)
+        .join(""),
+    ).toBe("L'utente saluta. Rispondo breve.");
+  });
+});
+
+describe("LLM.extra — Ollama's thinking-off switch (reasoning_effort)", () => {
+  let cfg: Config;
+  beforeEach(() => {
+    cfg = new Config();
+    cfg.llmModel = "qwen3:32b";
+    cfg.llmDisableThinking = true;
+  });
+  afterEach(() => {
+    globalThis.fetch = REAL_FETCH;
+  });
+
+  /** The request body one `stream()` call sends, with the catalog's thinking set given. */
+  async function bodyWith(thinkingModels: Set<string> | null): Promise<any> {
+    const fake = fakeServer([{ content: "ciao" }]);
+    try {
+      const llm = new LLM(cfg);
+      llm.thinkingModels = thinkingModels;
+      await llm.stream([{ role: "user", content: "ciao" }], null).next();
+      return fake.request.seen.body;
+    } finally {
+      fake.request.restore();
+    }
+  }
+
+  test("thinking off + a thinking model on the Ollama leg → reasoning_effort: 'none'", async () => {
+    // verified on Ollama 0.40.8 (spec A3): without it qwen3:32b thinks until the token cap
+    const body = await bodyWith(new Set(["qwen3:32b"]));
+    expect(body.reasoning_effort).toBe("none");
+    expect(body.chat_template_kwargs).toEqual({ enable_thinking: false }); // llama-server's own
+  });
+
+  test("a non-thinking model gets no extra field", async () => {
+    cfg.llmModel = "granite4.2:30b"; // not in the thinking set
+    const body = await bodyWith(new Set(["qwen3:32b"]));
+    expect(body.reasoning_effort).toBeUndefined();
+  });
+
+  test("thinking on → no field, even for a thinking model", async () => {
+    cfg.llmDisableThinking = false;
+    const body = await bodyWith(new Set(["qwen3:32b"]));
+    expect(body.reasoning_effort).toBeUndefined();
+  });
+
+  test("no catalog (llama-server leg) → no field: chat_template_kwargs does the job there", async () => {
+    const body = await bodyWith(null);
+    expect(body.reasoning_effort).toBeUndefined();
+  });
+
+  test("the judge is always thinking-off: its request carries the field too", async () => {
+    const original = globalThis.fetch;
+    const seen: any = {};
+    globalThis.fetch = (async (_url: unknown, init?: RequestInit) => {
+      seen.body = init?.body ? JSON.parse(String(init.body)) : null;
+      return Response.json({ choices: [{ message: { content: "SPEAK" } }] });
+    }) as typeof fetch;
+    try {
+      const llm = new LLM(cfg);
+      llm.thinkingModels = new Set(["qwen3:32b"]);
+      await llm.decide("prompt", "tail", "ciao");
+      expect(seen.body.reasoning_effort).toBe("none");
+      expect(seen.body.model).toBe("qwen3:32b"); // no DECISION_MODEL → the conversation's
+    } finally {
+      globalThis.fetch = original;
+    }
+  });
 });
 
 describe("LLM.stream — cancellation and failure", () => {
