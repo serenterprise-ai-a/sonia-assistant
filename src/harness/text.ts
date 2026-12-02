@@ -84,6 +84,14 @@ export function hasWords(text: string): boolean {
   return WORD_ANY.test(text);
 }
 
+/**
+ * The key a repeated sentence is recognised by (CHO-1437): lowercase, whitespace
+ * collapsed, trimmed — "Es ist  sonnig." and "es ist sonnig." are one sentence.
+ */
+export function normalizeSentence(s: string): string {
+  return s.toLowerCase().replace(/\s+/g, " ").trim();
+}
+
 export function isBackchannel(text: string): boolean {
   const ws = words(text);
   return ws.length > 0 && ws.length <= 3 && ws.every((w) => BACKCHANNELS.has(w));

@@ -34,9 +34,16 @@ import { SileroVAD } from "../vad";
 import { claimsLookup, forcedTool, weatherIntent } from "../web-tools";
 import { ChatStore, type RestoredChat } from "./chat-store";
 import { EchoGuard } from "./echo-guard";
+import { detectLanguage, languageName } from "./lang-detect";
 import { AsyncQueue, abortableIter, abortableSleep, isAbortError, now, withAbort } from "./queues";
-import { SentenceSplitter } from "./sentences";
-import { classifyYesNo, hasInterruptMarker, hasWords, stripInterruptMarkers } from "./text";
+import { SentenceDedupe, SentenceSplitter } from "./sentences";
+import {
+  classifyYesNo,
+  hasInterruptMarker,
+  hasWords,
+  normalizeSentence,
+  stripInterruptMarkers,
+} from "./text";
 
 export type Utterance = {
   gen: number;
@@ -136,8 +143,16 @@ function mergeable(last: ChatMessage, msg: ChatMessage): boolean {
  * checkpoint id, so a later ⟲ cuts *between* them), while the chat template wants strict
  * user/assistant alternation. The glued message is a copy: the history's own messages —
  * and the ids they carry — are never touched.
+ *
+ * `userSpokeNote` (CHO-1437, auto language mode only) is prepended to the *latest* user
+ * message, again on a copy: the reply-language instruction rides the model view and never
+ * reaches the stored history, the transcript or the chat UI.
  */
-function forModel(history: ChatMessage[], interruptedNote = ""): ChatMessage[] {
+export function forModel(
+  history: ChatMessage[],
+  interruptedNote = "",
+  userSpokeNote = "",
+): ChatMessage[] {
   const out: ChatMessage[] = [];
   // local patch (sr-zh-1): the "[interrupted by the user]" marker is never shown to the
   // model inside its own text (it learned to write it, journal 06:05:13); the fact goes on
@@ -161,7 +176,32 @@ function forModel(history: ChatMessage[], interruptedNote = ""): ChatMessage[] {
       };
     } else out.push(m);
   }
+  if (userSpokeNote) {
+    for (let i = out.length - 1; i >= 0; i--) {
+      const m = out[i]!;
+      if (m.role === "user" && typeof m.content === "string") {
+        out[i] = { ...m, content: `${userSpokeNote} ${m.content}` };
+        break;
+      }
+    }
+  }
   return out;
+}
+
+/**
+ * CHO-1437 rule 1b: with the spoken language on Auto (`ASR_LANGUAGE=""`) the reply
+ * language follows the user's latest utterance — this note is what tells the model so.
+ * It rides the latest user message in the model view only (`forModel`): the system
+ * prompt is the KV-cache prefix and must not change per turn, and the transcript, the
+ * stored history and the chat UI never show the note. A fixed setting already names the
+ * language in the system prompt, so there is no per-turn note then; an utterance the
+ * detector cannot place (under 3 words, no clear winner) gets none either — the system
+ * prompt's default still applies.
+ */
+export function userSpokeNote(cfg: Config, userText: string): string {
+  if (cfg.asrLanguage) return "";
+  const lang = detectLanguage(userText);
+  return lang ? t(cfg.locale, "hist.userSpoke", { language: languageName(cfg.locale, lang) }) : "";
 }
 
 export class Assistant {
@@ -271,7 +311,17 @@ export class Assistant {
    * to Italian (5/5 English questions answered in Italian without it, 0/5 with it).
    */
   get systemPrompt(): string {
-    const hint = t(this.cfg.locale, "prompt.langDefault");
+    // CHO-1437: a fixed spoken language (ASR_LANGUAGE=en|de|fr|it|es) pins the reply
+    // language too — the "mirror the user" rule then does not get a vote (journal
+    // sr-zh-1 07:23–07:25 UTC: «Wie ist das Wetter in Zürich morgen?» was answered in
+    // English). Read per request, never cached: the web socket mutates cfg.asrLanguage
+    // at runtime, and the prompt (the KV-cache prefix) changes only when it changes.
+    const fixed = this.cfg.asrLanguage;
+    const hint = fixed
+      ? t(this.cfg.locale, "prompt.answerIn", {
+          language: languageName(this.cfg.locale, fixed),
+        })
+      : t(this.cfg.locale, "prompt.langDefault");
     // local patch (sr-zh-1, 2026-11-26): where the user is goes FIRST (placed near the
     // end, the model answered "what's the weather like?" from the city name instead of
     // calling get_weather — 0/8 vs 4-6/6 measured on qwen3-30b-a3b); the tool/honesty rules
@@ -1331,8 +1381,13 @@ export class Assistant {
       this.fitHistory(); // …and the whole history has to fit the window
       const messages: ChatMessage[] = [
         { role: "system", content: this.systemPrompt },
-        // two kept questions in a row are one turn *here* only
-        ...forModel(this.history, t(this.cfg.locale, "hist.interruptedNote")),
+        // two kept questions in a row are one turn *here* only; the reply-language note
+        // (auto mode) rides the latest user message in this view only
+        ...forModel(
+          this.history,
+          t(this.cfg.locale, "hist.interruptedNote"),
+          userSpokeNote(this.cfg, resp.userText),
+        ),
       ];
       // in pi mode pi brings its own tools (bash, read, edit…)
       const tools = this.cfg.llmEnableTools && !this.cfg.llmViaPi ? this.tools.schemas() : null;
@@ -1340,10 +1395,31 @@ export class Assistant {
       const splitter = new SentenceSplitter();
       // local patch: never speak nor show the "[interrupted by the user]" marker
       let markerSeen = false;
+      // CHO-1437: one reply never says the same sentence twice (journal sr-zh-1
+      // 07:23–07:25: the same two sentences, twice in one answer). The dedupe lives
+      // for the whole reply — across tool rounds — and the bubble/history text is
+      // built from exactly the pieces speak() kept (below), never re-split from
+      // fullText, so the TTS stream, the bubble and the history entry agree by
+      // construction. Each distinct repeat is logged once.
+      const spokenOnce = new SentenceDedupe();
+      const spoken: string[] = []; // what the voice kept, in order: the final text
+      const loggedDrops = new Set<string>();
+      const logDrop = (s: string): void => {
+        const key = normalizeSentence(s);
+        if (loggedDrops.has(key)) return;
+        loggedDrops.add(key);
+        this.log(`⚠ repeated sentence dropped: "${s.slice(0, 60)}"`);
+      };
       const speak = (s: string): void => {
         const c = stripInterruptMarkers(s);
         if (c !== s) markerSeen = true;
-        if (hasWords(c)) sentences.push(c);
+        if (!hasWords(c)) return;
+        if (spokenOnce.keep(c) === null) {
+          logDrop(c);
+          return;
+        }
+        spoken.push(c);
+        sentences.push(c);
       };
       // a tool call written as *text* (no tools on offer) must never be spoken nor kept
       const markup = new ToolMarkupFilter();
@@ -1528,7 +1604,11 @@ export class Assistant {
       }
       for (const s of splitter.flush()) speak(s);
       if (markerSeen) this.log("⚠ model wrote an interruption marker — stripped before TTS");
-      let text = stripInterruptMarkers(SentenceSplitter.clean(resp.fullText));
+      // CHO-1437: the bubble/history text is exactly what the voice kept. Re-splitting
+      // fullText could never guarantee that — clean() collapses the newlines the
+      // streamed splitter cuts on, so the two paths would cut different pieces and
+      // drop different repeats. Building from `spoken` makes them agree by construction.
+      let text = spoken.join(" ");
       if (!text) {
         // Even the tool-less round came back empty. Silence is not an answer: speak a
         // line of our own, and keep the history off an empty assistant message (strict

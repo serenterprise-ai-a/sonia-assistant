@@ -80,6 +80,9 @@ function scripted(plans: Plan[]): {
   cfg.llmViaPi = false;
   cfg.toolGate = false; // the gate is a network judge: this file tests the round loop
   cfg.locale = "it"; // the fallback line is asserted in Italian — not in the .env
+  // a fixed spoken language: no per-turn reply-language note on the wire (CHO-1437) —
+  // these tests assert the exact user-message content of each request
+  cfg.asrLanguage = "it";
   const a = new Assistant(cfg, null, "null");
   a.log = () => {};
   a.tools = new Tools({

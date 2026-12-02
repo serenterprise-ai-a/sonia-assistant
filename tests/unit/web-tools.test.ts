@@ -134,6 +134,69 @@ describe("get_weather", () => {
     const p = await geocode("Altendorf", undefined, async () => json(GEO));
     expect(p?.country).toBe("Austria");
   });
+
+  // CHO-1437: a 7-day daily block with Open-Meteo's own `time` strings renders one line
+  // per day — Today, Tomorrow, then weekday + date from `daily.time[i]` (never the
+  // server's clock: the forecast lives in the place's time zone).
+  const FORECAST7 = {
+    current: {
+      time: "2026-11-29T07:23",
+      temperature_2m: 3.3,
+      apparent_temperature: 0.9,
+      weather_code: 3,
+      relative_humidity_2m: 81,
+      wind_speed_10m: 6.4,
+    },
+    daily: {
+      time: [
+        "2026-11-29",
+        "2026-11-30",
+        "2026-12-01",
+        "2026-12-02",
+        "2026-12-03",
+        "2026-12-04",
+        "2026-12-05",
+      ],
+      temperature_2m_max: [8.1, 6.2, 5.5, 7.0, 9.2, 10.1, 8.8],
+      temperature_2m_min: [2.2, 1.1, 0.5, -1.0, 2.0, 3.3, 2.9],
+      precipitation_probability_max: [60, 70, 40, 10, 0, 20, 30],
+      weather_code: [61, 71, 3, 0, 1, 80, 95],
+    },
+  };
+
+  test("a 7-day fixture renders exactly 7 day lines, requested with forecast_days=7", async () => {
+    let asked = "";
+    const out = await getWeather("", DEFAULT_LOCATION, undefined, async (u) => {
+      asked = u;
+      return json(u.includes("geocoding") ? GEO : FORECAST7);
+    });
+    expect(asked).toContain("forecast_days=7");
+    const dayLines = out
+      .split("\n")
+      .filter((l) => /^(Today|Tomorrow|[A-Z][a-z]+ \d+ [A-Z][a-z]+):/.test(l));
+    expect(dayLines).toHaveLength(7);
+    expect(dayLines[0]).toBe("Today: high 8 °C, low 2 °C, light rain, chance of rain 60%.");
+    expect(dayLines[1]).toBe("Tomorrow: high 6 °C, low 1 °C, light snow, chance of rain 70%.");
+    // 2026-12-01 … 2026-12-05 really are a Tuesday … Saturday
+    expect(dayLines[2]).toBe("Tuesday 1 Dec: high 6 °C, low 1 °C, overcast, chance of rain 40%.");
+    expect(dayLines[3]).toMatch(/^Wednesday 2 Dec: /);
+    expect(dayLines[4]).toMatch(/^Thursday 3 Dec: /);
+    expect(dayLines[5]).toMatch(/^Friday 4 Dec: /);
+    expect(dayLines[6]).toMatch(/^Saturday 5 Dec: /);
+    expect(out.split("\n")[0]).toMatch(/^Weather in .*\(local time 07:23\): 3 °C/);
+    expect(out.trim().endsWith("(Source: Open-Meteo.)")).toBe(true);
+  });
+
+  test("a day whose max temperature is missing is skipped, as before", async () => {
+    const gap = structuredClone(FORECAST7);
+    gap.daily.temperature_2m_max[3] = null as unknown as number;
+    const out = await getWeather("", DEFAULT_LOCATION, undefined, async () => json(gap));
+    const dayLines = out
+      .split("\n")
+      .filter((l) => /^(Today|Tomorrow|[A-Z][a-z]+ \d+ [A-Z][a-z]+):/.test(l));
+    expect(dayLines).toHaveLength(6);
+    expect(out).not.toContain("Wednesday 2 Dec");
+  });
 });
 
 describe("user location in data/settings.json", () => {

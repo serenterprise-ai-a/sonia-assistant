@@ -224,7 +224,7 @@ export class Config {
    *  "offline" = buffer the utterance, POST one WAV at end of turn (Qwen3-ASR — set
    *  ASR_MODEL=qwen3-asr and start the server with ASR_FAMILY=qwen3_asr). */
   asrMode: AsrMode = "streaming";
-  asrLanguage = "";
+  asrLanguage: AsrLanguage = "";
   asrFlushPadMs = 640;
   /** Offline ASR's request timeout: past it the turn gives up and speaks the
    *  "didn't catch that" fallback line instead of waiting on a dead server. */

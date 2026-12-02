@@ -168,6 +168,11 @@ export const weatherWords = (code: unknown): string =>
 
 const r0 = (v: unknown) => (typeof v === "number" ? Math.round(v) : "?");
 
+/** English names for the forecast day labels, indexed by `Date.getUTCDay()/getUTCMonth()`
+ *  — hand-rolled so the label never depends on the host's ICU data or time zone. */
+const WEEKDAYS = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
+const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+
 export async function getWeather(
   where: string,
   fallback: UserLocation,
@@ -187,7 +192,7 @@ export async function getWeather(
     `${FORECAST_URL}?latitude=${place.lat}&longitude=${place.lon}` +
     "&current=temperature_2m,apparent_temperature,weather_code,relative_humidity_2m,wind_speed_10m" +
     "&daily=temperature_2m_max,temperature_2m_min,precipitation_probability_max,weather_code" +
-    "&timezone=auto&forecast_days=3";
+    "&timezone=auto&forecast_days=7";
   let d: Record<string, Record<string, unknown>>;
   try {
     d = (await getJson(url, signal, f)) as typeof d;
@@ -197,33 +202,47 @@ export async function getWeather(
   }
   const c = d.current ?? {};
   const day = d.daily ?? {};
-  const first = (k: string) => (Array.isArray(day[k]) ? (day[k] as unknown[])[0] : undefined);
   const localTime = String(c.time ?? "").split("T")[1] ?? "";
   const name = [place.city, place.country].filter(Boolean).join(", ");
-  const rain = first("precipitation_probability_max");
-  // local patch (2026-11-27): «wie ist das Wetter morgen?» — the model kept answering
-  // "tomorrow's forecast isn't available yet" because only today was returned.
   const at = (k: string, i: number) =>
     Array.isArray(day[k]) ? (day[k] as unknown[])[i] : undefined;
-  const dayLine = (label: string, i: number) => {
-    if (at("temperature_2m_max", i) === undefined) return "";
+  // CHO-1437: the day labels come from Open-Meteo's own `daily.time` (YYYY-MM-DD in the
+  // *place's* time zone, `timezone=auto`) — never from the server clock, which may sit in
+  // a different zone and would mislabel every line. 2026-12-02 → "Wednesday 2 Dec".
+  const times = Array.isArray(day.time) ? (day.time as unknown[]) : [];
+  const dayLabel = (i: number): string => {
+    if (i === 0) return "Today";
+    if (i === 1) return "Tomorrow";
+    const t = times[i];
+    const date = typeof t === "string" ? new Date(`${t}T00:00:00Z`) : null;
+    if (date === null || Number.isNaN(date.getTime())) return `Day ${i + 1}`;
+    return `${WEEKDAYS[date.getUTCDay()]} ${date.getUTCDate()} ${MONTHS[date.getUTCMonth()]}`;
+  };
+  // local patch (2026-11-27): «wie ist das Wetter morgen?» — the model kept answering
+  // "tomorrow's forecast isn't available yet" because only today was returned. One
+  // compact line per day (≤ ~120 chars: this goes into the context window), a day with
+  // no max temperature skipped.
+  const dayLine = (i: number): string => {
+    const max = at("temperature_2m_max", i);
+    if (max === undefined || max === null) return ""; // a day Open-Meteo has no data for
     const p = at("precipitation_probability_max", i);
     return (
-      ` ${label}: high ${r0(at("temperature_2m_max", i))} °C, low ${r0(at("temperature_2m_min", i))} °C, ` +
+      `${dayLabel(i)}: high ${r0(max)} °C, low ${r0(at("temperature_2m_min", i))} °C, ` +
       `${weatherWords(at("weather_code", i))}, chance of rain ${p === undefined || p === null ? "unknown" : `${r0(p)}%`}.`
     );
   };
-  return (
+  const lines = [
     `Weather in ${name}${localTime ? ` (local time ${localTime})` : ""}: ` +
-    `${r0(c.temperature_2m)} °C, feels like ${r0(c.apparent_temperature)} °C, ` +
-    `${weatherWords(c.weather_code)}, humidity ${r0(c.relative_humidity_2m)}%, ` +
-    `wind ${r0(c.wind_speed_10m)} km/h. ` +
-    `Today: high ${r0(first("temperature_2m_max"))} °C, low ${r0(first("temperature_2m_min"))} °C, ` +
-    `${weatherWords(first("weather_code"))}, chance of rain ${rain === undefined || rain === null ? "unknown" : `${r0(rain)}%`}.` +
-    dayLine("Tomorrow", 1) +
-    dayLine("Day after tomorrow", 2) +
-    " (Source: Open-Meteo.)"
-  );
+      `${r0(c.temperature_2m)} °C, feels like ${r0(c.apparent_temperature)} °C, ` +
+      `${weatherWords(c.weather_code)}, humidity ${r0(c.relative_humidity_2m)}%, ` +
+      `wind ${r0(c.wind_speed_10m)} km/h.`,
+  ];
+  for (let i = 0; i < 7; i++) {
+    const line = dayLine(i);
+    if (line) lines.push(line);
+  }
+  lines.push("(Source: Open-Meteo.)");
+  return lines.join("\n");
 }
 
 // ── weather intent (the harness' safety net, see Assistant.runResponse) ──
