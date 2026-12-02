@@ -19,6 +19,13 @@ export class LLM {
   readonly pi: PiSession;
   /** n_ctx per model id, read from the last `GET /v1/models` (the context bar's denominator). */
   private ctxById: Record<string, number> = {};
+  /**
+   * Ids of the catalog models that can think, set by `Assistant.refreshCatalog` (empty /
+   * unset off the Ollama leg). Ollama ignores `chat_template_kwargs` (llama-server only),
+   * so a thinking model asked for a thinking-off answer gets Ollama's own switch instead
+   * — see `extra()`.
+   */
+  thinkingModels: ReadonlySet<string> | null = null;
 
   constructor(private readonly cfg: Config) {
     this.pi = new PiSession(cfg);
@@ -96,13 +103,23 @@ export class LLM {
   /**
    * Per-request extras. `thinking` defaults to the session setting; the turn-taking
    * judge passes `false` (4 tokens would all be spent thinking instead of answering).
+   *
+   * Ollama ignores `chat_template_kwargs.enable_thinking` (llama-server only), so on the
+   * Ollama leg a *thinking* model with thinking off must also carry Ollama's own switch,
+   * or it spends the whole `LLM_MAX_TOKENS` budget reasoning and answers late or not at
+   * all. The field is `reasoning_effort: "none"`, verified on Ollama 0.40.8
+   * (`/v1/chat/completions`: no `reasoning` in the answer, non-empty `content`; the same
+   * request without it thinks until the token cap). Non-thinking models get no extra
+   * field, and neither does any request while thinking is on.
    */
-  private extra(thinking = this.thinking): Record<string, unknown> {
-    return {
-      model: this.cfg.llmModel,
+  private extra(thinking = this.thinking, model = this.cfg.llmModel): Record<string, unknown> {
+    const body: Record<string, unknown> = {
+      model,
       cache_prompt: true,
       chat_template_kwargs: { enable_thinking: thinking },
     };
+    if (!thinking && this.thinkingModels?.has(model)) body.reasoning_effort = "none";
+    return body;
   }
 
   // ── model list ───────────────────────────────────────────────────────────
@@ -181,8 +198,7 @@ export class LLM {
   async warmupJudge(decisionPrompt: string): Promise<void> {
     if (this.cfg.decisionMode === "off" || !this.judgeViaApi) return;
     const body = {
-      ...this.extra(false),
-      model: this.judgeModel,
+      ...this.extra(false, this.judgeModel),
       messages: [
         { role: "system", content: decisionPrompt },
         { role: "user", content: 'Recent context:\n(none)\n\nUser transcript so far:\n""' },
@@ -223,8 +239,7 @@ export class LLM {
       return verdict(out);
     }
     const body = {
-      ...this.extra(false),
-      model: this.judgeModel, // DECISION_MODEL may differ from the conversation's model
+      ...this.extra(false, this.judgeModel), // DECISION_MODEL may differ from the conversation's model
       messages: [
         { role: "system", content: decisionPrompt },
         { role: "user", content: user },
@@ -369,8 +384,7 @@ export class LLM {
       `${context}${ongoing}Proposed tools:\n${list}\n\n${active}` +
       `User's latest message:\n"${userText.slice(0, 400)}"`;
     const body = {
-      ...this.extra(false),
-      model: this.judgeModel, // same knobs as the turn-taking judge (DECISION_MODEL…)
+      ...this.extra(false, this.judgeModel), // same knobs as the turn-taking judge (DECISION_MODEL…)
       messages: [
         { role: "system", content: gatePrompt },
         { role: "user", content: user },
