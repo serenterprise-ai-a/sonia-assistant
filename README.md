@@ -382,7 +382,7 @@ terms** — none GPL, none re-licensed by this project:
 | **Pocket TTS** (TTS + voices) | `models/` | MIT ([kyutai-labs/pocket-tts](https://github.com/kyutai-labs/pocket-tts)) |
 | **Qwen3-TTS 1.7B Base** (optional tts2) | `models/` | Apache-2.0 (Qwen) |
 | **Smart Turn v3.2** (turn classifier) | `models/` | BSD-2-Clause (pipecat-ai) |
-| **Silero VAD v5** (VAD) | `models/` | MIT ([snakers4/silero-vad](https://github.com/snakers4/silero-vad)) |
+| **Silero VAD v6.2 (pinned)** (VAD) | `models/` | MIT ([snakers4/silero-vad](https://github.com/snakers4/silero-vad)) |
 | **Qwen3.5-4B-MTP** (main LLM `.gguf`) | *never fetched here* — external `llama-server` | see its own model card |
 | `pi` CLI (`LLM_VIA_PI=1`) | external executable | see the `pi` project |
 | **Skills** (`SKILLS_DIR`) | outside this repo | each skill's own terms |
