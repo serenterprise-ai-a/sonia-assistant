@@ -16,18 +16,20 @@ import {
   type StreamItem,
   type ToolCall,
 } from "../clients/llm";
+import { fetchCatalog, unloadModel } from "../clients/ollama";
 import { type ToolPayload, toolEnd, toolStart } from "../clients/toolcards";
 import { ToolMarkupFilter } from "../clients/toolmarkup";
 import { ReplyLang } from "../clients/tts-lang";
 import { loadTts2Voices, type Tts2Voice } from "../clients/tts-voices";
 import type { Config } from "../config";
 import { type ContextState, estimateCharsPerToken, historyBudget } from "../context";
-import type { HistoryMessage, ServerEvent, StateName, TaskInfo } from "../events";
+import type { HistoryMessage, LlmModelInfo, ServerEvent, StateName, TaskInfo } from "../events";
+import { gpuLockHolder } from "../gpu-lock";
 import { healthUrl, llmHealthUrl, probeAll, type Target } from "../health";
 import { t, type ViaKey } from "../i18n";
 import { Logger } from "../log";
 import { MemoryStore } from "../memory";
-import { loadLocation, userNote } from "../settings";
+import { loadLocation, type SettingsStore, userNote } from "../settings";
 import { type SkillInfo, Skills } from "../skills";
 import { argSummary, GATE_EXEMPT_TOOLS, Tools, toolDescription } from "../tools";
 import { SileroVAD } from "../vad";
@@ -261,6 +263,17 @@ export class Assistant {
   protected stopped = false;
   pendingApproval: PendingApproval | null = null;
   models: string[] = [];
+  /** The chat-capable models the app may switch to (`models.catalog`), API leg only:
+   *  refreshed with the model list (`refreshCatalog`), validated against in `selectModel`. */
+  catalog: LlmModelInfo[] = [];
+  /** Whether the last catalog came from Ollama (`/api/tags`) — only then does a switch
+   *  unload the previous model first. */
+  private catalogOllama = false;
+  /** One model switch at a time: a second request is refused, never queued. */
+  private switchInFlight = false;
+  /** Where a successful model pick is persisted; set by the web layer (`WebApp`), so a
+   *  directly-built `Assistant` (every unit test) simply persists nothing. */
+  settings: SettingsStore | null = null;
   /** Header context bar: tokens of the last LLM request (prompt + completion) / n_ctx. */
   contextUsed = 0;
   contextTotal = 0;
@@ -497,12 +510,7 @@ export class Assistant {
     const ids = await this.llm.check();
     this.models = ids;
     void this.syncContext(true); // the model lists just told us the n_ctx of this model
-    if (!this.cfg.llmViaPi && !ids.includes(this.cfg.llmModel)) {
-      this.log(
-        `⚠ '${this.cfg.llmModel}' not listed by ${this.cfg.llmBaseUrl} ` +
-          `(serves: ${ids.join(", ") || "nothing"}) — trying anyway`,
-      );
-    }
+    this.resolveSavedModel(ids);
     if (this.cfg.llmViaPi) {
       this.log(
         `LLM  via pi: ${this.cfg.piCmd}  cwd=${this.cfg.piCwd}  ` +
@@ -702,16 +710,22 @@ export class Assistant {
 
   // ── model switching ──
 
-  async switchModel(model: string): Promise<void> {
+  /**
+   * Load `model` and make it the active one (the pi leg's own path, and the load step of
+   * `selectModel`). Emits `model_loading` (unless the caller already did), then
+   * `model_ready` / `model_error`; on failure the previous model is restored. Returns
+   * whether `model` is the active model at the end.
+   */
+  async switchModel(model: string, announce = true): Promise<boolean> {
     const cfg = this.cfg;
     const usePi = cfg.llmViaPi;
     const old = usePi ? cfg.piModel : cfg.llmModel;
-    if (model === old) return;
+    if (model === old) return true;
     if (this.resp) this.cancelResponse(true);
     if (usePi) cfg.piModel = model;
     else cfg.llmModel = model;
     this.log(`🔁 switching LLM ${old} → ${model} (loading…)`);
-    this.emit({ type: "model_loading", model });
+    if (announce) this.emit({ type: "model_loading", model });
     this.setState("thinking");
     const t0 = now();
     let loaded = true;
@@ -742,6 +756,123 @@ export class Assistant {
     }
     void this.syncContext(true); // a new model → a new context window (or the old one back)
     this.refreshState();
+    return loaded;
+  }
+
+  /**
+   * The saved model pick vs. what the server actually serves, called by `start()` with
+   * the fresh model list (before warmup): a pick that is no longer installed falls back
+   * to the `.env` default — every request would 404 on it — and the stale key leaves the
+   * settings file. The `.env` default itself unlisted keeps today's "trying anyway".
+   */
+  resolveSavedModel(ids: string[]): void {
+    const cfg = this.cfg;
+    if (cfg.llmViaPi || ids.includes(cfg.llmModel)) return;
+    if (cfg.llmModelDefault && cfg.llmModel !== cfg.llmModelDefault) {
+      const saved = cfg.llmModel;
+      cfg.llmModel = cfg.llmModelDefault;
+      this.log(
+        `⚠ saved model ${saved} is no longer installed — back to LLM_MODEL ${cfg.llmModelDefault}`,
+      );
+      this.settings?.setPickedModel(cfg, null);
+    } else {
+      this.log(
+        `⚠ '${cfg.llmModel}' not listed by ${cfg.llmBaseUrl} ` +
+          `(serves: ${ids.join(", ") || "nothing"}) — trying anyway`,
+      );
+    }
+  }
+
+  /**
+   * Re-read the chat-model catalog (`models.catalog`): Ollama's `/api/tags` + `/api/show`
+   * when that is what serves `LLM_BASE_URL`, the bare `/v1/models` ids otherwise. Called
+   * with the model list on every `models` refresh, and lazily by `selectModel` when the
+   * catalog is still empty. Also teaches the LLM leg which models think, so
+   * `LLM_DISABLE_THINKING=1` can send Ollama's thinking-off switch (see `LLM.extra`).
+   */
+  async refreshCatalog(ids?: string[]): Promise<LlmModelInfo[]> {
+    if (this.cfg.llmViaPi) return this.catalog; // no switching on the pi leg → no catalog
+    try {
+      const r = await fetchCatalog(this.cfg, ids ?? this.models);
+      this.catalog = r.models;
+      this.catalogOllama = r.ollama;
+      this.llm.thinkingModels = new Set(r.models.filter((m) => m.thinking).map((m) => m.id));
+    } catch (e) {
+      this.log(`[models] catalog: ${e}`);
+    }
+    return this.catalog;
+  }
+
+  /**
+   * The guarded model switch behind the app's Settings picker (`config.llm_model`) and
+   * the legacy `{type:"model"}` command on the API leg, in order: pi-leg and in-flight
+   * refusals, the same-id no-op, validation against the catalog, the GPU lock, then
+   * announce → unload the previous model → load (the plain `switchModel`) → persist the
+   * pick. Every refusal is a `model_error` with a fixed wording the app shows verbatim;
+   * the caller sends a fresh `models` event afterwards either way, so the client resyncs.
+   *
+   * The lock check and the load are not atomic, and that is accepted: a `gpu-run` job
+   * starting in between unloads every Ollama model itself, so the GPU is never shared.
+   *
+   * Returns true when `id` is the active model at the end (switched, or already was).
+   */
+  async selectModel(id: string): Promise<boolean> {
+    const cfg = this.cfg;
+    const want = String(id ?? "").slice(0, 300); // capped before it reaches a log line
+    const refuse = (error: string): boolean => {
+      this.log(`⛔ LLM switch refused: ${error}`);
+      this.emit({ type: "model_error", model: want, current: cfg.llmModel, error });
+      return false;
+    };
+    if (cfg.llmViaPi) return refuse("Model switching needs the API leg (LLM_VIA_PI=0)");
+    if (this.switchInFlight) return refuse("A model switch is already in progress");
+    // the flag goes up before the first await: two picks in the same tick would both
+    // pass the check above while the catalog refresh yields
+    this.switchInFlight = true;
+    try {
+      // no-op: nothing is unloaded or reloaded; the caller's `models` event clears the spinner
+      if (want === cfg.llmModel) return true;
+      if (!this.catalog.length) await this.refreshCatalog();
+      if (!this.catalog.some((m) => m.id === want)) return refuse(`Unknown model: ${want}`);
+      const holder = gpuLockHolder(cfg.gpuLockDir);
+      if (holder) return refuse(holder);
+
+      const old = cfg.llmModel;
+      this.log(`🔁 LLM switch requested: ${old} → ${want}`);
+      // announce + cancel any in-flight answer before touching VRAM (`switchModel` below
+      // does both again for its own callers — harmless: the response is already gone)
+      if (this.resp) this.cancelResponse(true);
+      this.emit({ type: "model_loading", model: want });
+      // Unload the previous model first (Ollama leg): two 17–22 GB models do not fit the
+      // 32 GB card. A *dedicated* judge (DECISION_MODEL) keeps its own model loaded. An
+      // unload failure is a warning, not an abort: Ollama would evict anyway.
+      if (this.catalogOllama && !(cfg.decisionModel && cfg.decisionModel === old)) {
+        try {
+          await unloadModel(cfg, old);
+          this.log(`⏏ unloaded ${old}`);
+        } catch (e) {
+          this.log(
+            `⚠ unload of ${old} failed: ${e instanceof Error ? e.message : e} — switching anyway`,
+          );
+        }
+      }
+      const loaded = await this.switchModel(want, false); // announced above
+      if (!loaded) {
+        // switchModel restored cfg.llmModel = old and emitted model_error; warm the old
+        // model again (we unloaded it) so the next answer pays no silent cold load
+        try {
+          await this.llm.warmup(this.systemPrompt);
+        } catch (e) {
+          this.log(`⚠ re-warm of ${old} failed: ${e instanceof Error ? e.message : e}`);
+        }
+        return false;
+      }
+      // persist only on success — and only the explicit pick, never the live cfg value
+      this.settings?.setPickedModel(cfg, want);
+      return true;
+    } finally {
+      this.switchInFlight = false;
+    }
   }
 
   // ── shell-command approval (voice or click) ──

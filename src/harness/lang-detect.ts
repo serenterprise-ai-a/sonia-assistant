@@ -425,8 +425,24 @@ export function detectLanguage(text: string): AsrLanguage | null {
  * catalogue's own language, exactly like `prompt.langDefault` above it.
  */
 const LANGUAGE_NAMES: Record<Locale, Record<DetectedLanguage, string>> = {
-  en: { en: "English", de: "German", fr: "French", it: "Italian", es: "Spanish", ja: "Japanese", th: "Thai" },
-  it: { en: "inglese", de: "tedesco", fr: "francese", it: "italiano", es: "spagnolo", ja: "giapponese", th: "tailandese" },
+  en: {
+    en: "English",
+    de: "German",
+    fr: "French",
+    it: "Italian",
+    es: "Spanish",
+    ja: "Japanese",
+    th: "Thai",
+  },
+  it: {
+    en: "inglese",
+    de: "tedesco",
+    fr: "francese",
+    it: "italiano",
+    es: "spagnolo",
+    ja: "giapponese",
+    th: "tailandese",
+  },
 };
 
 export function languageName(locale: Locale, lang: DetectedLanguage): string {

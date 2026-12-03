@@ -61,6 +61,22 @@ export type TaskInfo = {
   due_in_ms?: number;
 };
 
+/**
+ * One entry of the model picker's catalog (`models.catalog`): a chat-capable LLM the app
+ * may switch to. `id` is the exact Ollama model name — what `config.llm_model` sends back.
+ */
+export type LlmModelInfo = {
+  id: string;
+  /** Friendly name, e.g. "Qwen3 30B (fast)", "Qwen3.6 27B · uncensored". */
+  label: string;
+  /** Ollama `/api/tags` `size` / 1e9, rounded to 1 decimal; null when unknown. */
+  size_gb: number | null;
+  /** The id says abliterated/uncensored (`/abliterated|uncensored/i`). */
+  uncensored: boolean;
+  /** Ollama `/api/show` capabilities include "thinking". */
+  thinking: boolean;
+};
+
 export type HelloConfig = {
   half_duplex: boolean;
   barge_in: boolean;
@@ -134,7 +150,14 @@ export type ServerEvent =
   | { type: "command_resolved"; id: number }
   | { type: "command_start"; id: number; command: string; auto: boolean }
   | { type: "command_result"; id: number; command: string; status: string; output: string }
-  | { type: "models"; models: string[]; current: string; via_pi?: boolean }
+  | {
+      type: "models";
+      models: string[];
+      current: string;
+      via_pi?: boolean;
+      /** Chat-capable LLMs the app may switch to (API leg only). Absent on the pi leg and on older servers. */
+      catalog?: LlmModelInfo[];
+    }
   | { type: "voices"; voices: string[]; current: string; rate?: number } // voice selector
   | { type: "skills"; dir: string; skills: SkillInfo[] } // rescan / after a toggle
   | { type: "model_loading"; model: string }
@@ -185,4 +208,6 @@ export type ClientCommand =
       asr_language?: string;
       /** TTS voice preset picked in the settings drawer. */
       tts_voice?: string;
+      /** Chat model picked in the app's Settings: an id from `models.catalog`. */
+      llm_model?: string;
     };

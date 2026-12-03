@@ -8,6 +8,9 @@
  * spoken language; precedence: settings.json, else .env ASR_LANGUAGE, else auto), and
  * those overrides used to be lost on restart: the drawer wrote straight into the live
  * `Config`, nothing persisted them, and the next process came back on the `.env` value.
+ * An eighth key, `llmModel`, is the chat model the user explicitly picked in the app —
+ * it is *not* one of the drawer's toggles: only a successful `selectModel` writes it
+ * (see `pickedModel`), and picking the `.env` default removes it again.
  *
  * Every runtime write now goes through this store, which is the one place that knows
  * *which* fields are runtime-overridable — so `Config` stays honest about what the
@@ -36,6 +39,8 @@ export type RuntimeSettings = {
   llmViaPi: boolean;
   llmDisableThinking: boolean;
   asrLanguage: AsrLanguage;
+  /** The chat model the user explicitly picked (`config.llm_model`); absent = follow `.env`. */
+  llmModel?: string;
 };
 
 const BOOL_KEYS = ["halfDuplex", "bargeIn", "llmViaPi", "llmDisableThinking"] as const;
@@ -79,6 +84,7 @@ export class SettingsStore {
     if (typeof obj.cmdMode === "string") out.cmdMode = normalizeCmdMode(obj.cmdMode, () => {});
     const lang = parseAsrLanguage(obj.asrLanguage);
     if (lang !== null) out.asrLanguage = lang;
+    if (typeof obj.llmModel === "string" && obj.llmModel.trim()) out.llmModel = obj.llmModel;
     return out;
   }
 
@@ -95,6 +101,28 @@ export class SettingsStore {
     if (s.asrLanguage !== undefined) cfg.asrLanguage = s.asrLanguage;
     if (typeof s.llmViaPi === "boolean") cfg.llmViaPi = s.llmViaPi;
     if (typeof s.llmDisableThinking === "boolean") cfg.llmDisableThinking = s.llmDisableThinking;
+    if (s.llmModel !== undefined) {
+      this.pickedModel = s.llmModel;
+      cfg.llmModel = s.llmModel;
+    }
+  }
+
+  /**
+   * The chat model the user explicitly picked in the app (`config.llm_model`), as last
+   * persisted — `null` = follow `.env`'s `LLM_MODEL`. This, never the live `cfg.llmModel`,
+   * is what `save()` writes: a drawer toggle must not turn the *current* model (possibly
+   * the `.env` default itself) into a stored override that shadows a later `.env` edit.
+   */
+  pickedModel: string | null = null;
+
+  /**
+   * Record the user's model pick and persist it. A pick equal to the `.env` default
+   * (`cfg.llmModelDefault`) *removes* the key instead, so `.env` stays the default;
+   * `null` forgets the pick (a saved model that is no longer installed).
+   */
+  setPickedModel(cfg: Config, id: string | null): void {
+    this.pickedModel = id && id !== cfg.llmModelDefault ? id : null;
+    this.save(cfg);
   }
 
   /**
@@ -105,7 +133,10 @@ export class SettingsStore {
     try {
       fs.mkdirSync(path.dirname(this.file), { recursive: true });
       // local patch: keep the keys this store does not own (`location`, set by voice)
-      writeJsonAtomic(this.file, { ...readRaw(this.file), ...captureSettings(cfg) }, 1);
+      const next: Record<string, unknown> = { ...readRaw(this.file), ...captureSettings(cfg) };
+      if (this.pickedModel) next.llmModel = this.pickedModel;
+      else delete next.llmModel;
+      writeJsonAtomic(this.file, next, 1);
     } catch {
       /* the setting holds for this session; the file survives as it was */
     }

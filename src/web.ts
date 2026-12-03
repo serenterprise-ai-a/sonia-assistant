@@ -24,7 +24,7 @@ import {
   parseAsrLanguage,
   ROOT,
 } from "./config";
-import type { ClientCommand, ServerEvent } from "./events";
+import type { ClientCommand, LlmModelInfo, ServerEvent } from "./events";
 import { Harness } from "./harness/harness";
 import { now } from "./harness/queues";
 import { type Locale, t, uiStringsJson } from "./i18n";
@@ -180,6 +180,8 @@ export class WebApp {
     this.settings = new SettingsStore(path.join(cfg.dataDir, "settings.json"));
     this.settings.apply(cfg);
     this.assistant = new Harness(cfg, this.mic, "callback");
+    // a successful model pick (and a saved pick that vanished) is persisted through it
+    this.assistant.settings = this.settings;
   }
 
   // ── outbound ──
@@ -441,7 +443,12 @@ export class WebApp {
         a.resolveApproval(Boolean(cmd.ok), cmd.id, "via.click");
         return;
       case "model":
-        if (cmd.model) void a.switchModel(String(cmd.model));
+        if (cmd.model) {
+          // the API leg goes through the same guarded path as the app's picker
+          // (validation + GPU lock + unload + persist); the pi leg keeps switchModel
+          if (this.cfg.llmViaPi) void a.switchModel(String(cmd.model));
+          else void this.selectModel(String(cmd.model));
+        }
         return;
       case "models_refresh":
         void this.refreshModels(Boolean(cmd.force ?? true));
@@ -472,6 +479,17 @@ export class WebApp {
         this.applySettings(cmd);
         return;
     }
+  }
+
+  /**
+   * The guarded switch behind `config.llm_model` and the legacy `model` command (API
+   * leg). The assistant validates, checks the GPU lock and loads, emitting
+   * `model_loading` → `model_ready` / `model_error`; either way a fresh `models` event
+   * follows, so the app resyncs its picker (and a no-op still clears its spinner).
+   */
+  private async selectModel(id: string): Promise<void> {
+    await this.assistant.selectModel(id);
+    await this.refreshModels();
   }
 
   /** The UI toggles: bool switches, enum selects, and the pi/API leg switch. */
@@ -520,6 +538,11 @@ export class WebApp {
     if (typeof cmd.thinking === "boolean") cfg.llmDisableThinking = !cmd.thinking;
     // 🔊 the voice selector: validated against the pack, persisted, echoed back as `voices`
     if (typeof cmd.tts_voice === "string") a.setVoice(cmd.tts_voice);
+    // 🧠 the app's model picker: the guarded path validates + persists it; the `models`
+    // event it ends with resyncs the client (also on a refusal — the pick did not happen)
+    if (typeof cmd.llm_model === "string" && cmd.llm_model.trim()) {
+      void this.selectModel(cmd.llm_model.trim());
+    }
     // remember the drawer's runtime switches (`data/settings.json`): a restart resumes
     // them instead of silently reverting to `.env`
     this.settings.save(cfg);
@@ -541,6 +564,12 @@ export class WebApp {
       this.assistant.log(`[models] ${e}`);
       models = null;
     }
+    // the picker's catalog rides the same refresh (API leg only): Ollama's chat models
+    // when that is what serves LLM_BASE_URL, the bare id list otherwise
+    let catalog: LlmModelInfo[] | undefined;
+    if (!this.cfg.llmViaPi) {
+      catalog = await this.assistant.refreshCatalog(models ?? undefined);
+    }
     if (seq !== this.modelsSeq) return;
     const a = this.assistant;
     if (models !== null) {
@@ -560,6 +589,7 @@ export class WebApp {
       models: a.models,
       current: modelLabel(this.cfg),
       via_pi: this.cfg.llmViaPi,
+      ...(catalog !== undefined ? { catalog } : {}),
     });
     void a.syncContext(true); // a fresh model list can carry a context window we missed
   }

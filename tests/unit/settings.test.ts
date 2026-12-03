@@ -148,3 +148,66 @@ describe("asr language", () => {
     expect(c.asrLanguage).toBe("fr");
   });
 });
+
+describe("llmModel — the app model picker's persisted pick", () => {
+  test("written only by an explicit pick, never by a drawer toggle", () => {
+    const s = store();
+    const cfg = Config.fromEnv();
+    cfg.llmModelDefault = "qwen3:30b";
+    cfg.llmModel = "qwen3:32b"; // the live value — e.g. mid-session, before any pick
+    s.save(cfg); // a drawer toggle (half_duplex & co.) must not turn it into an override
+    let raw = JSON.parse(fs.readFileSync(s.file, "utf-8"));
+    expect("llmModel" in raw).toBe(false);
+
+    s.setPickedModel(cfg, "qwen3:32b"); // the explicit pick
+    raw = JSON.parse(fs.readFileSync(s.file, "utf-8"));
+    expect(raw.llmModel).toBe("qwen3:32b");
+    expect(s.pickedModel).toBe("qwen3:32b");
+  });
+
+  test("picking the .env default removes the key instead of shadowing .env", () => {
+    const s = store();
+    const cfg = Config.fromEnv();
+    cfg.llmModelDefault = "qwen3:30b";
+    s.setPickedModel(cfg, "qwen3:32b");
+    expect(JSON.parse(fs.readFileSync(s.file, "utf-8")).llmModel).toBe("qwen3:32b");
+
+    s.setPickedModel(cfg, "qwen3:30b"); // = the default → no override at all
+    const raw = JSON.parse(fs.readFileSync(s.file, "utf-8"));
+    expect("llmModel" in raw).toBe(false);
+    expect(s.pickedModel).toBeNull();
+  });
+
+  test("a drawer toggle keeps the stored pick — and never reads the live cfg.llmModel", () => {
+    const s = store();
+    fs.writeFileSync(s.file, JSON.stringify({ llmModel: "qwen3:32b", location: { city: "X" } }));
+    const cfg = Config.fromEnv();
+    cfg.llmModelDefault = "qwen3:30b";
+    s.apply(cfg);
+    expect(cfg.llmModel).toBe("qwen3:32b"); // the pick wins over .env
+    expect(s.pickedModel).toBe("qwen3:32b");
+
+    cfg.llmModel = "something-live"; // the live value drifts (e.g. a legacy switch)
+    cfg.halfDuplex = true; // …and the user toggles a drawer switch
+    s.save(cfg);
+    const raw = JSON.parse(fs.readFileSync(s.file, "utf-8"));
+    expect(raw.llmModel).toBe("qwen3:32b"); // the stored pick, not the live value
+    expect(raw.halfDuplex).toBe(true);
+    expect(raw.location).toEqual({ city: "X" }); // the local-patch key survives
+  });
+
+  test("setPickedModel(null) forgets the pick; a junk stored value is ignored", () => {
+    const s = store();
+    const cfg = Config.fromEnv();
+    cfg.llmModelDefault = "qwen3:30b";
+    s.setPickedModel(cfg, "qwen3:32b");
+    s.setPickedModel(cfg, null);
+    expect("llmModel" in JSON.parse(fs.readFileSync(s.file, "utf-8"))).toBe(false);
+
+    fs.writeFileSync(s.file, JSON.stringify({ llmModel: 42 }));
+    expect(s.load().llmModel).toBeUndefined();
+    const before = cfg.llmModel;
+    s.apply(cfg);
+    expect(cfg.llmModel).toBe(before);
+  });
+});
