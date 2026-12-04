@@ -28,10 +28,24 @@ import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { Config, ROOT } from "../src/config";
+import {
+  ChecksumError,
+  type ChecksumVerdict,
+  checksumVerdict,
+  SILERO_SHA256,
+  sha256File,
+} from "./lib/model-checksum";
 
 const HF = "https://huggingface.co/audio-cpp/audio.cpp-gguf/resolve/main";
+// Silero VAD v6.2, pinned to upstream commit bfdc019302 (CHO-1491): the unpinned
+// master-branch URL served v6.3 from 2026-11-20, which breaks the turn-taking timing in
+// harness-frames.test.ts.
 const SILERO =
-  "https://github.com/snakers4/silero-vad/raw/master/src/silero_vad/data/silero_vad.onnx";
+  "https://github.com/snakers4/silero-vad/raw/bfdc0193023f121ea5b3cc7b176dbed570a68a59/src/silero_vad/data/silero_vad.onnx";
+
+/** Where `cfg.vadModel` points when VAD_MODEL is not overridden (src/config.ts) — a
+ *  checksum mismatch there is our own stale download, anywhere else it is the user's file. */
+const VAD_DEFAULT = path.join(ROOT, "models", "silero", "silero_vad.onnx");
 
 /** The voices of a Pocket TTS pack (`…/<lang>/embeddings/<voice>.safetensors`) — the same
  *  26 ids ship in every language pack, so one list serves `TTS_LANG=italian|english|…`. */
@@ -65,9 +79,11 @@ const VOICES = [
 ];
 
 /** One file to have on disk. `url` absent → checkable but not fetchable (say why in `note`).
+ *  `sha256` pins the expected bytes: a mismatch at the default path is treated as missing
+ *  (re-fetched / fails `--check`), at an overridden path it only warns (CHO-1491).
  *  `pkg` is what `--only <pkg>` selects on — the one file a hermetic test suite needs is
  *  `vad` (2.3 MB), the whole download is ~3.3 GiB. */
-type ModelFile = { path: string; url?: string; note?: string; pkg: Pkg };
+type ModelFile = { path: string; url?: string; note?: string; pkg: Pkg; sha256?: string };
 
 /** The selectable groups of `--only` (`bun run models-download --only vad`). */
 type Pkg = "asr" | "tts" | "turn" | "vad" | "tts2";
@@ -249,10 +265,24 @@ function plan(cfg: Config): { files: ModelFile[]; skipped: Skip[]; modelsDir: st
     );
   }
 
-  // VAD — Silero v5, ONNX, in-process (always needed, whatever the servers do)
-  files.push({ path: abs(cfg.vadModel), url: SILERO, pkg: "vad" });
+  // VAD — Silero v6.2 (pinned), ONNX, in-process (always needed, whatever the servers do)
+  files.push({ path: abs(cfg.vadModel), url: SILERO, sha256: SILERO_SHA256, pkg: "vad" });
 
   return { files, skipped, modelsDir };
+}
+
+/** The first 12 hex chars of a sha256 — enough to tell two files apart in a log line. */
+function short(hash: string): string {
+  return hash.slice(0, 12);
+}
+
+/** Hash a present file when its entry pins a `sha256` (today just the 2.2 MiB VAD file —
+ *  the multi-GiB models are never hashed) and decide what a mismatch means. */
+function verdictOf(f: ModelFile): { verdict: ChecksumVerdict; actual?: string } {
+  if (!f.sha256 || sizeOf(f.path) === null) return { verdict: "ok" };
+  const actual = sha256File(f.path);
+  const isDefaultPath = path.resolve(f.path) === path.resolve(VAD_DEFAULT);
+  return { verdict: checksumVerdict({ expected: f.sha256, actual, isDefaultPath }), actual };
 }
 
 /** ✓/✗ per file. Returns 1 when something is missing. */
@@ -264,6 +294,25 @@ function check(files: ModelFile[], skipped: Skip[], modelsDir: string, mode: Mod
   for (const f of files) {
     const size = sizeOf(f.path);
     if (size !== null) {
+      const { verdict, actual } = verdictOf(f);
+      if (verdict === "treat-as-missing") {
+        console.log(
+          `${red("✗")} ${label(f)} checksum mismatch (expected ${short(f.sha256!)}, got ${short(actual!)})` +
+            (mode === "check" ? " → run: bun run models-download" : ""),
+        );
+        missing++;
+        continue;
+      }
+      if (verdict === "warn-only") {
+        console.log(
+          `${yellow("?")} ${label(f)} checksum differs from the pinned Silero v6.2 ` +
+            dim(
+              `(expected ${short(f.sha256!)}, got ${short(actual!)}) — VAD_MODEL override, left untouched`,
+            ),
+        );
+        onDisk += size;
+        continue;
+      }
       onDisk += size;
       console.log(`${green("✓")} ${label(f)} ${dim(human(size))}`);
       continue;
@@ -311,6 +360,20 @@ const progressOn = (got: number, total: number) => {
 };
 const progressOff = () => tty && process.stdout.write("\r\x1b[K");
 
+/** Rename a completed `.part` into place — after verifying the pinned hash, when the
+ *  entry carries one. A mismatch deletes the `.part` (a resume would only append to bad
+ *  bytes) and throws a `ChecksumError`, which the retry loop below rethrows at once. */
+function finalize(part: string, f: ModelFile): void {
+  if (f.sha256) {
+    const actual = sha256File(part);
+    if (actual !== f.sha256) {
+      fs.rmSync(part, { force: true });
+      throw new ChecksumError(f.url!, f.sha256, actual);
+    }
+  }
+  fs.renameSync(part, f.path); // complete → now it is a model file
+}
+
 /** Fetch `url` into `f.path` via a resumable `.part`, renamed only when complete. */
 async function fetchInto(f: ModelFile): Promise<number> {
   const part = `${f.path}.part`;
@@ -324,7 +387,7 @@ async function fetchInto(f: ModelFile): Promise<number> {
       });
       if (res.status === 416 && start > 0) {
         // the partial already covers the whole file (server refused a further range)
-        fs.renameSync(part, f.path);
+        finalize(part, f);
         return sizeOf(f.path) ?? start;
       }
       if (!res.ok || !res.body) throw new Error(`HTTP ${res.status}`);
@@ -354,10 +417,12 @@ async function fetchInto(f: ModelFile): Promise<number> {
       progressOff();
 
       if (total && got < total) throw new Error(`truncated at ${human(got)} of ${human(total)}`);
-      fs.renameSync(part, f.path); // complete → now it is a model file
+      finalize(part, f);
       return sizeOf(f.path) ?? got;
     } catch (err) {
       progressOff();
+      // a checksum mismatch is deterministic — retrying fetches the same wrong bytes
+      if (err instanceof ChecksumError) throw err;
       if (attempt >= 3) throw err;
       start = sizeOf(part) ?? 0; // whatever landed on disk is worth keeping
       await Bun.sleep(1000 * attempt);
@@ -372,8 +437,27 @@ async function download(files: ModelFile[], modelsDir: string): Promise<number> 
 
   for (const f of files) {
     if (sizeOf(f.path) !== null) {
-      console.log(`${green("✓")} ${rel(f.path)}`);
-      continue;
+      const { verdict, actual } = verdictOf(f);
+      if (verdict === "ok") {
+        console.log(`${green("✓")} ${rel(f.path)}`);
+        continue;
+      }
+      if (verdict === "warn-only") {
+        // the user's own file at an overridden path — never delete or overwrite it
+        console.log(
+          `${yellow("?")} ${rel(f.path)} checksum differs from the pinned Silero v6.2 ` +
+            dim(
+              `(expected ${short(f.sha256!)}, got ${short(actual!)}) — VAD_MODEL override, left untouched`,
+            ),
+        );
+        continue;
+      }
+      // treat-as-missing: our own stale/wrong download at the default path — re-fetch it
+      console.log(
+        `${yellow("?")} ${rel(f.path)} checksum mismatch ` +
+          dim(`(expected ${short(f.sha256!)}, got ${short(actual!)}) — re-fetching`),
+      );
+      fs.unlinkSync(f.path);
     }
     if (!f.url) {
       console.log(
