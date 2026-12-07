@@ -1,0 +1,22 @@
+{
+  "id": "chatcmpl-cho1514",
+  "object": "chat.completion",
+  "created": 1765082912,
+  "model": "qwen3:32b",
+  "choices": [
+    {
+      "index": 0,
+      "finish_reason": "length",
+      "message": {
+        "role": "assistant",
+        "content": "",
+        "reasoning": "The user asked for the latest post from the site. The proposed tool is run_command with curl. Let me compare the arguments to what the user actually said — the URL is a forum thread page, and the command pipes it through grep for the title. Hmm, does that match the request? The user said «leggi l'ultimo post», which is exactly fetching the page and extracting the title, so the call follows from the request. Let me also check the second proposal — a plain echo does not seem related to anything the user asked. Wait, do I need to reconsider the first one? The page fetch is read-only, it matches the words. I think the answer should be…"
+      }
+    }
+  ],
+  "usage": {
+    "prompt_tokens": 412,
+    "completion_tokens": 16,
+    "total_tokens": 428
+  }
+}
