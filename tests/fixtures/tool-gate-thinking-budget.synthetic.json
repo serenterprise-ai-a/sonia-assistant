@@ -1,4 +1,5 @@
 {
+  "_note": "SYNTHETIC reproduction of the hypothesized failing shape from CHO-1514 — NOT a captured response. The real sr-zh-1 log (7 Dec ~06:08 UTC) could not be read when this was written; the id/created/reasoning here are invented to match what the 'thinking judge burns its max_tokens on reasoning' hypothesis predicts (content=\"\", finish_reason=\"length\", reasoning present). The judgeExtra() log line added in CHO-1514 exists to confirm or refute the hypothesis; if a real capture becomes available, replace this fixture with it (redacted).",
   "id": "chatcmpl-cho1514",
   "object": "chat.completion",
   "created": 1765082912,

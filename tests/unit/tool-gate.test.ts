@@ -159,11 +159,16 @@ describe("tool gate — judgeTools() routing", () => {
   });
 
   test("the unparsable error names what arrived: content, finish_reason, reasoning", async () => {
-    // the recorded sr-zh-1 failure (7 Dec 06:08 UTC): a thinking judge spent its
-    // max_tokens on reasoning and answered content="" with finish_reason "length" —
-    // for weeks the log only said "unparsable", which hid the cause
+    // synthetic reproduction of the HYPOTHESIZED sr-zh-1 failure (7 Dec ~06:08 UTC):
+    // a thinking judge spends its max_tokens on reasoning and answers content="" with
+    // finish_reason "length" — for weeks the log only said "unparsable", which hid the
+    // cause. The fixture is hand-written (see its _note); the judgeExtra() log line
+    // exists to confirm the hypothesis on the next real occurrence.
     const fixture = JSON.parse(
-      fs.readFileSync(path.join(ROOT, "tests", "fixtures", "tool-gate-unparsable.json"), "utf-8"),
+      fs.readFileSync(
+        path.join(ROOT, "tests", "fixtures", "tool-gate-thinking-budget.synthetic.json"),
+        "utf-8",
+      ),
     );
     const m = mockFetch(fixture);
     try {
@@ -178,8 +183,9 @@ describe("tool gate — judgeTools() routing", () => {
   test("Ollama leg + an empty thinkingModels: the judge request still carries the thinking-off switch", async () => {
     // sr-zh-1 serves the LLM via Ollama (LLM_BASE_URL=…:11434/v1): the catalog's
     // thinking set can be null or stale there, and without the switch a thinking judge
-    // burns its 16 tokens on reasoning (the fixture above). `refreshCatalog` sets the
-    // flag when /api/tags answered; the judge requests carry reasoning_effort anyway.
+    // would burn its 16 tokens on reasoning (the hypothesized failure above). The
+    // `refreshCatalog` flag is set when /api/tags answered; the judge requests carry
+    // reasoning_effort anyway.
     cfg.llmBaseUrl = "http://127.0.0.1:11434/v1";
     const m = mockFetch(gate("1"));
     try {

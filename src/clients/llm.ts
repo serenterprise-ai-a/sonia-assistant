@@ -31,9 +31,11 @@ export class LLM {
    * `Assistant.refreshCatalog`). The judge runs thinking-off requests (see
    * `judgeExtra`) and Ollama accepts `reasoning_effort` for every model, thinking or
    * not — so on this leg the switch is sent whether or not `thinkingModels` knows the
-   * judge model. Without it a thinking judge burns its whole `max_tokens` budget on
-   * reasoning and answers `content: ""` (sr-zh-1, 7 Dec 06:08–06:10 UTC: every tool
-   * round logged "unparsable judge answer" and the gate never filtered anything).
+   * judge model. Without it a thinking judge is expected to burn its whole `max_tokens`
+   * budget on reasoning and answer `content: ""` — the hypothesized cause of the sr-zh-1
+   * failures (7 Dec 06:08–06:10 UTC: every tool round logged "unparsable judge answer"
+   * and the gate never filtered anything), still unconfirmed; the log line in
+   * `judgeTools` quotes what arrived so the next occurrence proves or kills it.
    */
   catalogOllama = false;
 
@@ -137,11 +139,13 @@ export class LLM {
    * thinks off, and on the Ollama leg the thinking-off switch goes on every such
    * request — `thinkingModels` can be null or stale (it is filled from the catalog of
    * *chat* models, so a dedicated DECISION_MODEL may never appear in it), and a thinking
-   * judge that never receives the switch spends its whole `max_tokens` budget reasoning
-   * and answers `content: ""` with `finish_reason: "length"` (verified live on sr-zh-1,
-   * 7 Dec 06:08 UTC; the fixture is tests/fixtures/tool-gate-unparsable.json). Ollama
-   * accepts `reasoning_effort` on any model, thinking or not, so the unconditional
-   * field is safe there.
+   * judge that never receives the switch is expected to spend its whole `max_tokens`
+   * budget reasoning and answer `content: ""` with `finish_reason: "length"` — the
+   * hypothesized cause of the sr-zh-1 failures (7 Dec ~06:08 UTC), to be confirmed by
+   * the log line in `judgeTools`; the synthetic fixture is
+   * tests/fixtures/tool-gate-thinking-budget.synthetic.json. Ollama accepts
+   * `reasoning_effort` on any model, thinking or not, so the unconditional field is
+   * safe there.
    */
   private judgeExtra(): Record<string, unknown> {
     const body = this.extra(false, this.judgeModel);
@@ -434,10 +438,11 @@ export class LLM {
     const content = choice?.message?.content ?? "";
     const allowed = parseToolGate(content, proposed.length);
     if (!allowed) {
-      // Log what actually arrived — "unparsable" alone hid the cause for weeks: the
-      // thinking judge spent its max_tokens on reasoning and answered content=""
-      // finish_reason=length (sr-zh-1, 7 Dec 06:08 UTC). content is JSON-stringified
-      // and clipped at 300 chars so one bad answer stays one log line.
+      // Log what actually arrived — "unparsable" alone hid the cause for weeks. The
+      // thinking-judge-burns-its-budget explanation is a hypothesis (sr-zh-1, 7 Dec
+      // ~06:08 UTC); this line quotes content, finish_reason and reasoning so the next
+      // real occurrence confirms or refutes it. content is JSON-stringified and clipped
+      // at 300 chars so one bad answer stays one log line.
       const reasoning =
         choice?.message?.reasoning || choice?.message?.reasoning_content ? "yes" : "no";
       throw new Error(
