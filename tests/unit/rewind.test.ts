@@ -221,6 +221,8 @@ describe("rewind to a checkpoint", () => {
       tFirstToken: null,
       denied: new Map(),
       gateAllowed: new Set(),
+      refusedCommands: new Map(),
+      approvalRepeat: null,
       archived: false,
     };
 
@@ -249,6 +251,8 @@ describe("rewind to a checkpoint", () => {
       tFirstToken: null,
       denied: new Map(),
       gateAllowed: new Set(),
+      refusedCommands: new Map(),
+      approvalRepeat: null,
       archived: false,
     };
 

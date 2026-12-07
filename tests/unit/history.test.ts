@@ -165,6 +165,8 @@ describe("a response cut mid-exchange", () => {
       tFirstToken: null,
       denied: new Map(),
       gateAllowed: new Set(),
+      refusedCommands: new Map(),
+      approvalRepeat: null,
       archived: false,
     };
   };

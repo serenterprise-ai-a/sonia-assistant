@@ -412,7 +412,14 @@ const CLIP_HEAD = 2500;
 const CLIP_TAIL = 2500;
 
 type EmitFn = (ev: ToolPayload | Record<string, unknown>) => void;
-type ApproveFn = (command: string, reason: string) => Promise<boolean>;
+/**
+ * What came out of asking the user about one command: it ran ("approved") or it did
+ * not, and why not — a denial, a timed-out question, or a repeat of a command this
+ * turn already refused (never asked again; see Assistant's approve callback).
+ * Anything but "approved" is a refusal, whatever the reason.
+ */
+export type ApprovalOutcome = "approved" | "denied" | "timeout" | "repeat";
+type ApproveFn = (command: string, reason: string) => Promise<ApprovalOutcome>;
 
 export class Tools {
   readonly notesPath: string;
@@ -517,11 +524,15 @@ export class Tools {
     }
 
     if (this.cmdMode === "ask" && !safe) {
-      const ok = this.approve ? await this.approve(command, reason) : false;
-      if (!ok) {
+      const outcome = this.approve ? await this.approve(command, reason) : "denied";
+      if (outcome !== "approved") {
         if (this.chatEpoch() === epoch)
           this.emit({ type: "command_result", id: cid, command, status: "denied", output: "" });
-        return t(this.locale, "cmd.denied");
+        // the three refusals each tell the model not to come back with the same command
+        // in this answer; the fixed turn-ending line is the assistant's, not the model's
+        if (outcome === "timeout") return t(this.locale, "cmd.approvalTimeout");
+        if (outcome === "repeat") return t(this.locale, "cmd.notApprovedNoRetry");
+        return `${t(this.locale, "cmd.denied")} ${t(this.locale, "cmd.noRetry")}`;
       }
     }
     if (this.chatEpoch() === epoch)
@@ -938,8 +949,10 @@ export class Tools {
     if (this.cmdMode === "auto" && !safe && isSensitiveCommand(command))
       return t(this.locale, "cmd.sensitive");
     if (this.cmdMode !== "auto" && !safe) {
-      const ok = this.approve ? await this.approve(command, `watch, every ${everyS}s`) : false;
-      if (!ok) return t(this.locale, "cmd.denied");
+      const outcome = this.approve
+        ? await this.approve(command, `watch, every ${everyS}s`)
+        : "denied";
+      if (outcome !== "approved") return t(this.locale, "cmd.denied");
     }
     const id = `watch-${++this.watchSeq}`;
     this.watches.set(id, {

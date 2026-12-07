@@ -26,6 +26,18 @@ export class LLM {
    * — see `extra()`.
    */
   thinkingModels: ReadonlySet<string> | null = null;
+  /**
+   * Whether the serving endpoint answered Ollama's `/api/tags` (set by
+   * `Assistant.refreshCatalog`). The judge runs thinking-off requests (see
+   * `judgeExtra`) and Ollama accepts `reasoning_effort` for every model, thinking or
+   * not — so on this leg the switch is sent whether or not `thinkingModels` knows the
+   * judge model. Without it a thinking judge is expected to burn its whole `max_tokens`
+   * budget on reasoning and answer `content: ""` — the hypothesized cause of the sr-zh-1
+   * failures (7 Dec 06:08–06:10 UTC: every tool round logged "unparsable judge answer"
+   * and the gate never filtered anything), still unconfirmed; the log line in
+   * `judgeTools` quotes what arrived so the next occurrence proves or kills it.
+   */
+  catalogOllama = false;
 
   constructor(private readonly cfg: Config) {
     this.pi = new PiSession(cfg);
@@ -122,6 +134,25 @@ export class LLM {
     return body;
   }
 
+  /**
+   * The extras of a judge request (turn-taking and tool gate alike). The judge always
+   * thinks off, and on the Ollama leg the thinking-off switch goes on every such
+   * request — `thinkingModels` can be null or stale (it is filled from the catalog of
+   * *chat* models, so a dedicated DECISION_MODEL may never appear in it), and a thinking
+   * judge that never receives the switch is expected to spend its whole `max_tokens`
+   * budget reasoning and answer `content: ""` with `finish_reason: "length"` — the
+   * hypothesized cause of the sr-zh-1 failures (7 Dec ~06:08 UTC), to be confirmed by
+   * the log line in `judgeTools`; the synthetic fixture is
+   * tests/fixtures/tool-gate-thinking-budget.synthetic.json. Ollama accepts
+   * `reasoning_effort` on any model, thinking or not, so the unconditional field is
+   * safe there.
+   */
+  private judgeExtra(): Record<string, unknown> {
+    const body = this.extra(false, this.judgeModel);
+    if (this.catalogOllama) body.reasoning_effort = "none";
+    return body;
+  }
+
   // ── model list ───────────────────────────────────────────────────────────
 
   /** The model ids of the active leg (also verifies the leg is usable). */
@@ -198,7 +229,7 @@ export class LLM {
   async warmupJudge(decisionPrompt: string): Promise<void> {
     if (this.cfg.decisionMode === "off" || !this.judgeViaApi) return;
     const body = {
-      ...this.extra(false, this.judgeModel),
+      ...this.judgeExtra(),
       messages: [
         { role: "system", content: decisionPrompt },
         { role: "user", content: 'Recent context:\n(none)\n\nUser transcript so far:\n""' },
@@ -239,7 +270,7 @@ export class LLM {
       return verdict(out);
     }
     const body = {
-      ...this.extra(false, this.judgeModel), // DECISION_MODEL may differ from the conversation's model
+      ...this.judgeExtra(), // DECISION_MODEL may differ from the conversation's model
       messages: [
         { role: "system", content: decisionPrompt },
         { role: "user", content: user },
@@ -384,7 +415,7 @@ export class LLM {
       `${context}${ongoing}Proposed tools:\n${list}\n\n${active}` +
       `User's latest message:\n"${userText.slice(0, 400)}"`;
     const body = {
-      ...this.extra(false, this.judgeModel), // same knobs as the turn-taking judge (DECISION_MODEL…)
+      ...this.judgeExtra(), // same knobs as the turn-taking judge (DECISION_MODEL…)
       messages: [
         { role: "system", content: gatePrompt },
         { role: "user", content: user },
@@ -394,10 +425,31 @@ export class LLM {
     };
     const r = await this.post("tool-gate", this.judgeBase, body, 15_000);
     const js = (await r.json()) as {
-      choices?: { message?: { content?: string | null } }[];
+      choices?: {
+        finish_reason?: string | null;
+        message?: {
+          content?: string | null;
+          reasoning?: string | null;
+          reasoning_content?: string | null;
+        };
+      }[];
     };
-    const allowed = parseToolGate(js.choices?.[0]?.message?.content ?? "", proposed.length);
-    if (!allowed) throw new Error("tool-gate: unparsable judge answer");
+    const choice = js.choices?.[0];
+    const content = choice?.message?.content ?? "";
+    const allowed = parseToolGate(content, proposed.length);
+    if (!allowed) {
+      // Log what actually arrived — "unparsable" alone hid the cause for weeks. The
+      // thinking-judge-burns-its-budget explanation is a hypothesis (sr-zh-1, 7 Dec
+      // ~06:08 UTC); this line quotes content, finish_reason and reasoning so the next
+      // real occurrence confirms or refutes it. content is JSON-stringified and clipped
+      // at 300 chars so one bad answer stays one log line.
+      const reasoning =
+        choice?.message?.reasoning || choice?.message?.reasoning_content ? "yes" : "no";
+      throw new Error(
+        `tool-gate: unparsable judge answer content=${JSON.stringify(content).slice(0, 300)} ` +
+          `finish_reason=${choice?.finish_reason ?? "?"} reasoning=${reasoning}`,
+      );
+    }
     return allowed;
   }
 
@@ -434,9 +486,18 @@ export function verdict(out: string): TurnVerdict {
  * The tool gate's one-line answer → the indexes (0-based) of the allowed tools.
  * "NONE" → none; a list like "2,3" → those tools (1-based, out-of-range ignored);
  * empty or prose without a number → null, which the caller turns into "no gate".
+ *
+ * A thinking judge may front its answer with a `<think>…</think>` block — or start one
+ * and never close it when the token cap lands mid-thought. The verdict is what follows
+ * the block, so a leading closed block (and an unterminated `<think>` prefix) is
+ * stripped before parsing; digits / "NONE" anywhere after that still parse as today.
  */
 export function parseToolGate(out: string, count: number): Set<number> | null {
-  const s = (out ?? "").trim();
+  let s = (out ?? "").trim();
+  if (s.startsWith("<think>")) {
+    const closed = /^<think>[\s\S]*?<\/think>\s*/.exec(s);
+    s = (closed ? s.slice(closed[0].length) : "").trim();
+  }
   if (!s) return null;
   if (/\bNONE\b/i.test(s)) return new Set();
   if (!/\d/.test(s)) return null;

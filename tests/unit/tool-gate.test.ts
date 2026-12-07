@@ -1,6 +1,8 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import fs from "node:fs";
+import path from "node:path";
 import { allowGateRetries, LLM, parseToolGate } from "../../src/clients/llm";
-import { Config } from "../../src/config";
+import { Config, ROOT } from "../../src/config";
 import { argSummary, toolDescription } from "../../src/tools";
 
 /** bun test runs every file in one process: remember the real `fetch` here, so an
@@ -54,6 +56,21 @@ describe("parseToolGate()", () => {
   test("empty or prose without a number → null (no gate at all)", () => {
     expect(parseToolGate("", 2)).toBeNull();
     expect(parseToolGate("the user did not ask for anything", 2)).toBeNull();
+  });
+
+  test("a leading <think>…</think> block is stripped, the verdict after it parses", () => {
+    // a thinking judge fronting its answer with reasoning before the number
+    expect([...parseToolGate("<think>did they ask for it? let me check…</think>1", 2)!]).toEqual([
+      0,
+    ]);
+    expect([...parseToolGate("<think>hmm</think> NONE", 2)!]).toEqual([]);
+  });
+
+  test("an unterminated <think> prefix leaves nothing to parse (fail-open)", () => {
+    // the token cap landing mid-thought: no verdict ever arrived
+    expect(
+      parseToolGate("<think>still weighing the arguments about the user's words…", 2),
+    ).toBeNull();
   });
 });
 
@@ -136,6 +153,72 @@ describe("tool gate — judgeTools() routing", () => {
       await expect(new LLM(cfg).judgeTools("G", "", "Prova", PROPOSED)).rejects.toThrow(
         /unparsable/,
       );
+    } finally {
+      m.restore();
+    }
+  });
+
+  test("the unparsable error names what arrived: content, finish_reason, reasoning", async () => {
+    // synthetic reproduction of the HYPOTHESIZED sr-zh-1 failure (7 Dec ~06:08 UTC):
+    // a thinking judge spends its max_tokens on reasoning and answers content="" with
+    // finish_reason "length" — for weeks the log only said "unparsable", which hid the
+    // cause. The fixture is hand-written (see its _note); the judgeExtra() log line
+    // exists to confirm the hypothesis on the next real occurrence.
+    const fixture = JSON.parse(
+      fs.readFileSync(
+        path.join(ROOT, "tests", "fixtures", "tool-gate-thinking-budget.synthetic.json"),
+        "utf-8",
+      ),
+    );
+    const m = mockFetch(fixture);
+    try {
+      await expect(new LLM(cfg).judgeTools("G", "", "Prova", PROPOSED)).rejects.toThrow(
+        /unparsable judge answer content="" finish_reason=length reasoning=yes/,
+      );
+    } finally {
+      m.restore();
+    }
+  });
+
+  test("Ollama leg + an empty thinkingModels: the judge request still carries the thinking-off switch", async () => {
+    // sr-zh-1 serves the LLM via Ollama (LLM_BASE_URL=…:11434/v1): the catalog's
+    // thinking set can be null or stale there, and without the switch a thinking judge
+    // would burn its 16 tokens on reasoning (the hypothesized failure above). The
+    // `refreshCatalog` flag is set when /api/tags answered; the judge requests carry
+    // reasoning_effort anyway.
+    cfg.llmBaseUrl = "http://127.0.0.1:11434/v1";
+    const m = mockFetch(gate("1"));
+    try {
+      const llm = new LLM(cfg); // thinkingModels is null, as before the catalog loads
+      llm.catalogOllama = true; // what refreshCatalog sets on the Ollama leg
+      const allowed = await llm.judgeTools("G", "", "Prova", PROPOSED);
+      expect([...allowed]).toEqual([0]);
+      expect(m.calls[0]!.body.chat_template_kwargs).toEqual({ enable_thinking: false });
+      expect(m.calls[0]!.body.reasoning_effort).toBe("none");
+    } finally {
+      m.restore();
+    }
+  });
+
+  test("llama-server leg + an empty thinkingModels: the judge request stays unchanged", async () => {
+    // the switch is Ollama-only; on llama-server chat_template_kwargs does the job and
+    // an unknown field would just be ignored noise
+    const m = mockFetch(gate("1"));
+    try {
+      const llm = new LLM(cfg);
+      llm.catalogOllama = false; // /v1/models leg
+      await llm.judgeTools("G", "", "Prova", PROPOSED);
+      expect(m.calls[0]!.body.reasoning_effort).toBeUndefined();
+    } finally {
+      m.restore();
+    }
+  });
+
+  test("a judge answer wrapped in <think>…</think> still yields its allowed set", async () => {
+    const m = mockFetch(gate("<think>The user clearly asked for the clock.</think>1"));
+    try {
+      const allowed = await new LLM(cfg).judgeTools("G", "", "Che ore sono?", PROPOSED);
+      expect([...allowed]).toEqual([0]);
     } finally {
       m.restore();
     }
