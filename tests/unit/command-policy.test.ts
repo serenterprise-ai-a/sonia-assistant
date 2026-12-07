@@ -111,7 +111,7 @@ describe("CMD_MODE=auto refuses sensitive commands (the ask twin still prompts)"
       announce: () => {},
       approve: async (cmd: string) => {
         approveCalls.push(cmd);
-        return false;
+        return "denied";
       },
       cmdMode: "ask",
     });
@@ -124,7 +124,7 @@ describe("CMD_MODE=auto refuses sensitive commands (the ask twin still prompts)"
       announce: () => {},
       approve: async (cmd: string) => {
         approveCalls.push(cmd);
-        return false;
+        return "denied";
       },
       emit: (ev) => events.push(ev),
       cmdMode: "auto",
@@ -153,7 +153,9 @@ describe("CMD_MODE=auto refuses sensitive commands (the ask twin still prompts)"
   test("ask: the same command reaches the approval prompt; declining says so", async () => {
     const approveCalls: string[] = [];
     const tools = asking(path.join(tmp, "ask"), approveCalls);
-    expect(await tools.runCommand("cat ~/.ssh/id_rsa")).toBe(t("it", "cmd.denied"));
+    expect(await tools.runCommand("cat ~/.ssh/id_rsa")).toBe(
+      `${t("it", "cmd.denied")} ${t("it", "cmd.noRetry")}`, // a refusal carries the no-retry instruction
+    );
     expect(approveCalls).toEqual(["cat ~/.ssh/id_rsa"]);
     // read-only runs *without* the prompt in ask mode — exactly one call for two commands
     expect(await tools.runCommand(`cat ${clean}`)).toContain("exit code 0");
@@ -167,7 +169,7 @@ describe("CMD_MODE=auto refuses sensitive commands (the ask twin still prompts)"
       announce: () => {},
       approve: async (cmd: string) => {
         approveCalls.push(cmd);
-        return false;
+        return "denied";
       },
       cmdMode: "auto",
     });

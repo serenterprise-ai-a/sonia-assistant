@@ -671,7 +671,7 @@ describe("the drawer's commands", () => {
 
     // the ✕/✓ button carries the real id
     expect(a.resolveApproval(true, req.id, "via.click")).toBe(true);
-    expect(await ok).toBe(true);
+    expect(await ok).toBe("approved");
     const done = (await f.events.wait("command_resolved", from)) as AnyEvent & { id: number };
     expect(done.id).toBe(req.id);
     expect(a.pendingApproval).toBeNull();
@@ -692,7 +692,7 @@ describe("the drawer's commands", () => {
     const ok = a.requestApproval("deploy", "");
     await f.events.wait("command_request", from);
     f.ws.send(JSON.stringify({ type: "text", text: "no" }));
-    expect(await ok).toBe(false);
+    expect(await ok).toBe("denied");
     // consumed by the approval: no new turn, and the page is told what it answered
     expect(a.chatLines().some((l) => l.content === "no")).toBe(false);
     const ev = (await f.events.wait("event", from)) as AnyEvent & { text: string };

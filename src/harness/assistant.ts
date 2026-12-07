@@ -31,7 +31,13 @@ import { Logger } from "../log";
 import { MemoryStore } from "../memory";
 import { loadLocation, type SettingsStore, userNote } from "../settings";
 import { type SkillInfo, Skills } from "../skills";
-import { argSummary, GATE_EXEMPT_TOOLS, Tools, toolDescription } from "../tools";
+import {
+  type ApprovalOutcome,
+  argSummary,
+  GATE_EXEMPT_TOOLS,
+  Tools,
+  toolDescription,
+} from "../tools";
 import { SileroVAD } from "../vad";
 import { claimsLookup, forcedTool, weatherIntent } from "../web-tools";
 import { ChatStore, type RestoredChat } from "./chat-store";
@@ -93,6 +99,22 @@ export type Response = {
    * answers from memory — with an invented item, as at 13:45:01.
    */
   gateAllowed: Set<string>;
+  /**
+   * Commands the user refused in *this* turn (a denial or a timed-out question), keyed
+   * by the trimmed command line. A repeat of a refused command is refused without
+   * asking again — no second `command_request`, no spoken question — and the tool loop
+   * ends the turn on a fixed line (CHO-1514: sr-zh-1 7 Dec 06:08–06:10, the approval
+   * timed out and every one of TOOL_ROUNDS re-asked the identical command). A new turn
+   * builds a new Response, so the map is empty again and "yes, run it" asks anew.
+   */
+  refusedCommands: Map<string, "denied" | "timeout">;
+  /**
+   * Set when the approve callback refused a command as a repeat: which refusal it was.
+   * The tool loop stops after the round that produced it and the turn ends on the fixed
+   * spoken line — never another LLM request (the model just demonstrated it re-sends
+   * the identical call).
+   */
+  approvalRepeat: "denied" | "timeout" | null;
   /** Set once this turn's exchange has been appended to the long-term memory: a cancel
    *  arriving after `assistant_done` must not write the same exchange a second time. */
   archived: boolean;
@@ -489,7 +511,7 @@ export class Assistant {
       withdraw: (key) => {
         this.withdrawAnnouncements(key);
       },
-      approve: (c, r) => this.requestApproval(c, r),
+      approve: (c, r) => this.approveWithMemory(c, r),
       emit: (ev) => this.emit(ev as ServerEvent),
       cmdMode: this.cfg.cmdMode,
       cmdTimeoutS: this.cfg.cmdTimeoutS,
@@ -797,6 +819,7 @@ export class Assistant {
       this.catalog = r.models;
       this.catalogOllama = r.ollama;
       this.llm.thinkingModels = new Set(r.models.filter((m) => m.thinking).map((m) => m.id));
+      this.llm.catalogOllama = r.ollama;
     } catch (e) {
       this.log(`[models] catalog: ${e}`);
     }
@@ -877,7 +900,15 @@ export class Assistant {
 
   // ── shell-command approval (voice or click) ──
 
-  async requestApproval(command: string, reason: string): Promise<boolean> {
+  /**
+   * Ask the user about one command (voice or click). Resolves three ways: "approved",
+   * "denied" (an explicit no, or words that were not a yes/no — that denial stands for
+   * *this* turn, the new turn asks anew) and "timeout" (the question went unanswered
+   * for `cmdApprovalTimeoutS`). The log lines, the spoken question and the
+   * `command_request` / `command_resolved` emits are the whole UI contract (CHO-1513
+   * builds on it) — the outcome split changes none of them.
+   */
+  async requestApproval(command: string, reason: string): Promise<ApprovalOutcome> {
     this.approvalSeq++;
     const id = this.approvalSeq;
     let resolveFn: (ok: boolean) => void = () => {};
@@ -898,7 +929,8 @@ export class Assistant {
           res(false);
         }, this.cfg.cmdApprovalTimeoutS * 1000);
       });
-      return await Promise.race([promise, timeout]);
+      const ok = await Promise.race([promise, timeout]);
+      return ok ? "approved" : timedOut ? "timeout" : "denied";
     } finally {
       clearTimeout(timer);
       if (timedOut) this.log("   ⌛ approval timed out → denied");
@@ -906,6 +938,31 @@ export class Assistant {
       this.emit({ type: "command_resolved", id });
       this.refreshState();
     }
+  }
+
+  /**
+   * The approval gate one level above `requestApproval`, and what Tools' `approve`
+   * callback is wired to (see `start()`): per-turn memory of the commands the user
+   * already refused. A repeat of a refused command is refused without asking — no
+   * `command_request`, no spoken question, no `pendingApproval` — and flags the turn
+   * (`resp.approvalRepeat`) so the tool loop ends it on a fixed line. `this.resp` null
+   * (no turn in flight, e.g. a watch tick of a test-built Assistant) behaves as a plain
+   * pass-through to `requestApproval`.
+   */
+  private async approveWithMemory(command: string, reason: string): Promise<ApprovalOutcome> {
+    const key = command.trim(); // the same trim run_command applies to what it runs
+    const resp = this.resp;
+    const prior = resp?.refusedCommands.get(key);
+    if (resp && prior) {
+      resp.approvalRepeat = prior;
+      this.log(`   🔁 approval already refused this turn (${prior}) — not asking again: $ ${key}`);
+      return "repeat";
+    }
+    const outcome = await this.requestApproval(command, reason);
+    if (resp && (outcome === "denied" || outcome === "timeout")) {
+      resp.refusedCommands.set(key, outcome);
+    }
+    return outcome;
   }
 
   resolveApproval(
@@ -1446,6 +1503,8 @@ export class Assistant {
       tFirstToken: null,
       denied: new Map(),
       gateAllowed: new Set(),
+      refusedCommands: new Map(),
+      approvalRepeat: null,
       archived: false,
     };
     const userIndex = this.addMessage({ role: "user", content: userText });
@@ -1729,11 +1788,29 @@ export class Assistant {
           );
           if (!keep({ role: "tool", tool_call_id: c.id || "0", content: result })) return;
         }
+        // CHO-1514: a run_command the user already refused (denied or timed out) came
+        // back identical — the approve callback answered "repeat" instead of asking
+        // again. Stop here: no third request (the model just showed it re-sends the
+        // same call), the fixed line below ends the turn. The exchange above is kept:
+        // the call and its result are already in the history.
+        if (resp.approvalRepeat) break;
       }
       if (markup.seen) {
         this.log(`⚠ tool-call markup in the model's text — dropped ${markup.droppedChars} chars`);
       }
       for (const s of splitter.flush()) speak(s);
+      if (resp.approvalRepeat) {
+        // The turn ends here, on our words, not the model's: it re-sent a command the
+        // user already refused and the loop stopped (see above). The reason picks the
+        // line: a timed-out question invites "yes, run it" on the next turn, a denial
+        // is a plain "okay, I won't".
+        speak(
+          t(
+            this.cfg.locale,
+            resp.approvalRepeat === "timeout" ? "spoken.approvalTimeout" : "spoken.commandNotRun",
+          ),
+        );
+      }
       if (markerSeen) this.log("⚠ model wrote an interruption marker — stripped before TTS");
       // CHO-1437: the bubble/history text is exactly what the voice kept. Re-splitting
       // fullText could never guarantee that — clean() collapses the newlines the
@@ -1882,7 +1959,9 @@ export class Assistant {
       this.log(`   🛡 tool gate: ${list}  (${(now() - t0).toFixed(2)} s)`);
       return allowed;
     } catch (e) {
-      this.log(`[tool-gate] ${String(e).slice(0, 160)} — tool calls proceed unfiltered`);
+      // 400, not the old 160: the unparsable-answer error quotes the raw judge output
+      // (content + finish_reason + reasoning), which must survive the slice intact
+      this.log(`[tool-gate] ${String(e).slice(0, 400)} — tool calls proceed unfiltered`);
       return null;
     }
   }
@@ -2050,6 +2129,8 @@ export class Assistant {
             tFirstToken: null,
             denied: new Map(),
             gateAllowed: new Set(),
+            refusedCommands: new Map(),
+            approvalRepeat: null,
             archived: false, // announcements are not user exchanges: never archived
           };
           this.resp = resp;

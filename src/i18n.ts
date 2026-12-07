@@ -59,6 +59,12 @@ const it = {
   /** Last resort of a turn in which the model produced no text at all (see runResponse). */
   "spoken.noAnswer":
     "Scusa, non sono riuscito a concludere la risposta: puoi ripetermi la domanda?",
+  /** The turn ended on a repeat of a command whose approval timed out (see runResponse). */
+  "spoken.approvalTimeout":
+    "Non ho ricevuto risposta, quindi non ho eseguito il comando. Dimmi «sì, eseguilo» " +
+    "o tocca Esegui se vuoi che riprovi.",
+  /** The turn ended on a repeat of a command the user denied (see runResponse). */
+  "spoken.commandNotRun": "Va bene, non eseguo quel comando.",
   /** Offline ASR (Qwen3-ASR) failed — timeout/HTTP error: the turn's whole answer. */
   "spoken.asrFailed": "Scusa, non ho capito. Puoi ripetere?",
   "announce.timerExpired": "Il {label} è scaduto.",
@@ -151,6 +157,19 @@ const it = {
   "cmd.noOutput": "(nessun output)",
   /** A ✕ on the banner killed the shell: what the model is told instead of an output. */
   "cmd.cancelled": "Comando annullato dall'utente: il processo è stato terminato.",
+  /** Appended to `cmd.denied`: the refusal stands for this answer — no identical retry. */
+  "cmd.noRetry":
+    "Non proporlo di nuovo in questa risposta; se l'utente lo vuole eseguito, può dire " +
+    "«sì, eseguilo».",
+  /** The approval question went unanswered (cmdApprovalTimeoutS): what the model is told. */
+  "cmd.approvalTimeout":
+    "L'utente non ha risposto in tempo alla richiesta di approvazione, quindi il comando " +
+    "NON è stato eseguito. Non proporlo di nuovo in questa risposta. Di' all'utente che " +
+    "può dire «sì, eseguilo» per riprovare.",
+  /** A repeat of a command this turn already refused: never asked again, refused as-is. */
+  "cmd.notApprovedNoRetry":
+    "Questo comando esatto è già stato rifiutato in questa risposta e NON è stato " +
+    "eseguito. Non riprovarlo. Rispondi ora all'utente senza di esso.",
 
   // ── the banner above the chat (pending timers / running commands / watches) ──
   "task.cancelTimer": "⏹ timer «{label}» annullato",
@@ -243,6 +262,12 @@ const en: Record<keyof typeof it, string> = {
 
   "spoken.approveCommand": "May I run the command you see on screen? Say yes or no.",
   "spoken.noAnswer": "Sorry, I could not put an answer together — could you ask me again?",
+  /** The turn ended on a repeat of a command whose approval timed out (see runResponse). */
+  "spoken.approvalTimeout":
+    "I didn't get an answer, so I didn't run the command. Say 'yes, run it' or tap Run " +
+    "if you want me to try again.",
+  /** The turn ended on a repeat of a command the user denied (see runResponse). */
+  "spoken.commandNotRun": "Okay, I won't run that command.",
   "spoken.asrFailed": "Sorry, I didn't catch that. Could you say it again?",
   "announce.timerExpired": "The {label} has expired.",
 
@@ -304,6 +329,19 @@ const en: Record<keyof typeof it, string> = {
   "cmd.timeout": "[timed out after {s}s] ",
   "cmd.noOutput": "(no output)",
   "cmd.cancelled": "Command cancelled by the user: the process was killed.",
+  /** Appended to `cmd.denied`: the refusal stands for this answer — no identical retry. */
+  "cmd.noRetry":
+    "Do not propose it again in this answer; if the user wants it run, they can say " +
+    "'yes, run it'.",
+  /** The approval question went unanswered (cmdApprovalTimeoutS): what the model is told. */
+  "cmd.approvalTimeout":
+    "The user did not answer the approval request in time, so the command was NOT run. " +
+    "Do not propose it again in this answer. Tell the user they can say 'yes, run it' " +
+    "to try again.",
+  /** A repeat of a command this turn already refused: never asked again, refused as-is. */
+  "cmd.notApprovedNoRetry":
+    "This exact command was already refused in this answer and was NOT run. Do not " +
+    "retry it. Answer the user now without it.",
 
   "task.cancelTimer": "⏹ timer «{label}» cancelled",
   "task.cancelCommand": "⏹ command stopped: «{label}»",
