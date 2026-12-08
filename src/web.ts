@@ -28,6 +28,9 @@ import type { ClientCommand, LlmModelInfo, ServerEvent } from "./events";
 import { Harness } from "./harness/harness";
 import { now } from "./harness/queues";
 import { type Locale, t, uiStringsJson } from "./i18n";
+import { ComfyClient } from "./image/comfy-client";
+import { realProc } from "./image/comfy-process";
+import { ImageService, type ImageServiceDeps } from "./image/service";
 import { SettingsStore } from "./settings";
 import { which } from "./util";
 
@@ -153,7 +156,14 @@ export function modelLabel(cfg: Config): string {
 export class WebApp {
   readonly mic = new QueueMic();
   readonly assistant: Harness;
+  /** Local text-to-image (CHO-1527): the queue + render lifecycle behind the app's
+   *  "Image" mode. Constructed here, availability probed once (→ `hello.image_gen`). */
+  readonly images: ImageService;
   private ws: WebSocket | null = null;
+  /** Last binary mic frame (`now()`, monotonic seconds): the app streams zero frames
+   *  for the whole call (CHO-1424), so "a frame within IMAGE_CALL_IDLE_MS" *is* "a call
+   *  is active" — an image render must never unload the LLM mid-call. */
+  private lastMicFrameAt = 0;
   private modelsSeq = 0; // only the newest model refresh is allowed to answer
   private server: http.Server | null = null;
   private wss: WebSocketServer | null = null;
@@ -174,6 +184,10 @@ export class WebApp {
     readonly cfg: Config,
     readonly host: string,
     readonly port: number,
+    /** Test seam: fake ComfyUI client / process layer / store / availability. The
+     *  wiring under test (`isCallActive`, `onGpuBusy`, `emit`, `rewarm`) stays real
+     *  unless a test explicitly overrides it. */
+    imageDeps: Partial<ImageServiceDeps> = {},
   ) {
     // The drawer's persisted choices override the `.env` baseline — applied here, before
     // the Harness (and its `Tools`) read `cfg`, so a restart resumes them.
@@ -182,6 +196,41 @@ export class WebApp {
     this.assistant = new Harness(cfg, this.mic, "callback");
     // a successful model pick (and a saved pick that vanished) is persisted through it
     this.assistant.settings = this.settings;
+    this.images = new ImageService({
+      cfg,
+      client: new ComfyClient(`http://127.0.0.1:${cfg.comfyPort}`),
+      proc: realProc,
+      isCallActive: () => this.callActive(),
+      emit: (ev) => this.sendJson(ev),
+      log: (m) => this.assistant.log(m),
+      onGpuBusy: (busy) => {
+        this.assistant.imageGpuBusy = busy;
+      },
+      // fire-and-forget: the service logs a failure; voice must not pay a silent cold load
+      rewarm: () => this.assistant.llm.warmup(this.assistant.systemPrompt),
+      ...imageDeps,
+    });
+  }
+
+  /** A binary mic frame arrived: the call-activity clock of Business Rule 2. */
+  noteMicFrame(): void {
+    this.lastMicFrameAt = now();
+  }
+
+  /**
+   * Business Rule 2: a call counts as active when mic frames arrived within
+   * `IMAGE_CALL_IDLE_MS` (the app streams zero frames for the whole call, even muted)
+   * or while the assistant is mid-turn (a typed message still being answered uses the
+   * LLM too). An `image_request` during a call is refused, never queued.
+   */
+  callActive(): boolean {
+    if (
+      this.lastMicFrameAt > 0 &&
+      (now() - this.lastMicFrameAt) * 1000 < this.cfg.imageCallIdleMs
+    ) {
+      return true;
+    }
+    return ["user", "thinking", "speaking", "confirm", "paused"].includes(this.assistant.state);
   }
 
   // ── outbound ──
@@ -360,6 +409,8 @@ export class WebApp {
       tasks: a.tasks(),
       skills_dir: a.skillsDir(),
       skills: a.skillList(),
+      // the app's "Image" mode shows only when the box can render (CHO-1527)
+      image_gen: this.images.available,
     };
     ws.send(JSON.stringify(hello));
     a.log("🌐 browser connected");
@@ -375,6 +426,7 @@ export class WebApp {
             : Array.isArray(data)
               ? new Uint8Array(Buffer.concat(data as Buffer[]))
               : new Uint8Array(data as Buffer);
+        this.noteMicFrame(); // a call is active while frames flow (image mode refuses)
         this.mic.push(bytes);
       } else {
         const text = Array.isArray(data)
@@ -413,10 +465,13 @@ export class WebApp {
           return;
         }
         // startResponse() cancels any answer still playing, then emits the `user` line —
-        // the only place that knows the checkpoint id of the history message it creates
+        // the only place that knows the checkpoint id of the history message it creates.
+        // It refuses (false) while an image render holds the GPU: then there is no turn
+        // to mark as thinking either.
         a.log(`[ws] text command from client: «${text.slice(0, 80)}»`); // local patch (sr-zh-1): diagnose interruptions
-        a.startResponse(text, now(), t(this.cfg.locale, "user.typed"));
-        a.setState("thinking");
+        if (a.startResponse(text, now(), t(this.cfg.locale, "user.typed"))) {
+          a.setState("thinking");
+        }
         return;
       }
       case "reset":
@@ -474,6 +529,17 @@ export class WebApp {
         return;
       case "task_cancel":
         a.cancelTask(String(cmd.id ?? "")); // unknown id → nothing announced
+        return;
+      case "image_request":
+        // the app's "Image" mode (CHO-1527): validation, call-active refusal, the queue
+        // and the whole render lifecycle live in the ImageService
+        this.images.request(cmd);
+        return;
+      case "image_list":
+        this.images.list(cmd.limit);
+        return;
+      case "image_get":
+        this.images.get(cmd.image_id);
         return;
       case "config":
         this.applySettings(cmd);
@@ -677,6 +743,9 @@ export class WebApp {
       this.server.close(() => res());
       this.server = null;
     });
+    // a render in flight must not outlive the server: SIGTERM its group and wait for
+    // the ImageService's own cleanup (pid file, GPU-busy flag) before closing the harness
+    await this.images.close();
     await this.assistant.close();
   }
 }

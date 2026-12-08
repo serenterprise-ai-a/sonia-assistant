@@ -293,6 +293,14 @@ export class Assistant {
   private catalogOllama = false;
   /** One model switch at a time: a second request is refused, never queued. */
   private switchInFlight = false;
+  /**
+   * An image render (CHO-1527) holds the GPU lock: gpu-run unloaded every Ollama model
+   * and the ~17 GB ComfyUI pipeline is on the card, so the 21 GB chat model must not
+   * reload next to it. Set by the `ImageService` (via `WebApp.onGpuBusy`) from the
+   * moment the lock line appears until the cleanup finished; `startResponse` refuses
+   * chat turns while it is up, and `selectModel` already refuses on `gpuLockHolder`.
+   */
+  imageGpuBusy = false;
   /** Where a successful model pick is persisted; set by the web layer (`WebApp`), so a
    *  directly-built `Assistant` (every unit test) simply persists nothing. */
   settings: SettingsStore | null = null;
@@ -1485,8 +1493,19 @@ export class Assistant {
    * the `cancelResponse` above, so the previous answer's "interrupted" marker lands on the
    * bubble it belongs to. `info` is the dim line the chat shows under the message
    * (`user.typed`, `user.turnEnd`, …).
+   *
+   * Returns whether the turn started. While an image render holds the GPU
+   * (`imageGpuBusy`, CHO-1527) the LLM is unloaded and must not reload next to ComfyUI:
+   * the turn is refused before anything is cancelled or added to the history — an
+   * `evt.imageBusy` line is the whole answer.
    */
-  startResponse(userText: string, tUserDone: number, info?: string): void {
+  startResponse(userText: string, tUserDone: number, info?: string): boolean {
+    if (this.imageGpuBusy) {
+      this.emit({ type: "event", text: t(this.cfg.locale, "evt.imageBusy") });
+      this.log("🖼 turn refused: image generation holds the GPU");
+      this.refreshState();
+      return false;
+    }
     if (this.resp !== null) this.cancelResponse(true);
     const controller = new AbortController();
     const resp: Response = {
@@ -1513,6 +1532,7 @@ export class Assistant {
     this.resp = resp;
     resp.task = this.runResponse(resp);
     this.responseTaskDone(resp, resp.task);
+    return true;
   }
 
   private responseTaskDone(resp: Response, task: Promise<void>): void {
