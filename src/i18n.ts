@@ -47,6 +47,19 @@ const it = {
   "evt.micBack": "✅ microfono attivo di nuovo",
   /** Offline ASR failed (timeout/HTTP error) — the spoken fallback follows. */
   "evt.asrFailed": "⚠ trascrizione vocale non riuscita",
+  /** A chat turn arrived while an image render holds the GPU (the LLM is unloaded). */
+  "evt.imageBusy": "🖼 Sto generando un'immagine: riprova tra poco.",
+
+  // ── image generation (CHO-1527): the `reason` of an `image_status` event ──
+  "img.waitingGpu": "in attesa della GPU: {holder}",
+  "img.callActive": "Non posso generare immagini durante una chiamata.",
+  "img.queueFull": "La coda delle immagini è piena: riprova tra poco.",
+  "img.lockTimeout": "La GPU è rimasta occupata troppo a lungo: riprova più tardi.",
+  "img.renderTimeout": "La generazione dell'immagine ha impiegato troppo tempo.",
+  "img.comfyFailed": "Il generatore di immagini ha segnalato un errore.",
+  "img.disabled": "La generazione di immagini non è disponibile su questo server.",
+  "img.invalid": "Richiesta di immagine non valida.",
+  "img.notFound": "Immagine non trovata.",
 
   // ── how an approval was resolved (in parentheses after the line above) ──
   "via.click": "clic",
@@ -254,6 +267,18 @@ const en: Record<keyof typeof it, string> = {
   "evt.micBack": "✅ microphone back",
   /** Offline ASR failed (timeout/HTTP error) — the spoken fallback follows. */
   "evt.asrFailed": "⚠ speech transcription failed",
+  /** A chat turn arrived while an image render holds the GPU (the LLM is unloaded). */
+  "evt.imageBusy": "🖼 Generating an image right now — try again in a moment.",
+
+  "img.waitingGpu": "waiting for the GPU: {holder}",
+  "img.callActive": "I can't generate images during a call.",
+  "img.queueFull": "The image queue is full — try again shortly.",
+  "img.lockTimeout": "The GPU stayed busy for too long — try again later.",
+  "img.renderTimeout": "Generating the image took too long.",
+  "img.comfyFailed": "The image generator reported an error.",
+  "img.disabled": "Image generation is not available on this server.",
+  "img.invalid": "Invalid image request.",
+  "img.notFound": "Image not found.",
 
   "via.click": "click",
   "via.unclear": "unclear reply",

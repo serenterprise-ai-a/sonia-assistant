@@ -88,6 +88,36 @@ export type HelloConfig = {
   thinking: boolean;
 };
 
+// ── image generation (CHO-1527: ComfyUI on the GPU host, outside the voice call) ──
+
+/** The three render sizes `image_request` accepts (width×height). */
+export type ImageSize = "1024x1024" | "1024x1536" | "1536x1024";
+
+/** Why an `image_status` of `error` happened — the app keys its error UI off this. */
+export type ImageErrorCode =
+  | "invalid_request"
+  | "disabled"
+  | "call_active"
+  | "queue_full"
+  | "lock_timeout"
+  | "render_timeout"
+  | "comfy_failed"
+  | "not_found";
+
+/** One stored image's metadata: the `image_list` rows, the `image_result` fields. */
+export type ImageMeta = {
+  /** Server-generated (`img-<yyyyMMdd-HHmmss>-<6 hex>`), never the client's request id. */
+  image_id: string;
+  prompt: string;
+  seed: number;
+  width: number;
+  height: number;
+  /** Render wall time (lock held → PNG saved), one decimal. */
+  seconds: number;
+  /** ISO-8601 UTC. */
+  created_at: string;
+};
+
 // ── server → browser ───────────────────────────────────────────────────────
 
 export type ServerEvent =
@@ -110,6 +140,11 @@ export type ServerEvent =
       /** Skills found in SKILLS_DIR, with the user's active/inactive choice. */
       skills_dir: string;
       skills: SkillInfo[];
+      /** Local image generation (CHO-1527): the app shows its "Image" mode only when
+       *  true. Computed once at startup (IMAGE_GEN_ENABLED + gpu-run + ComfyUI present);
+       *  when false, `image_request` answers `disabled` while `image_list`/`image_get`
+       *  keep working on the stored images. */
+      image_gen: boolean;
     }
   | { type: "state"; state: StateName }
   | { type: "partial"; text: string }
@@ -162,7 +197,34 @@ export type ServerEvent =
   | { type: "skills"; dir: string; skills: SkillInfo[] } // rescan / after a toggle
   | { type: "model_loading"; model: string }
   | { type: "model_ready"; model: string; seconds: number }
-  | { type: "model_error"; model: string; current: string; error: string };
+  | { type: "model_error"; model: string; current: string; error: string }
+  /**
+   * Progress of one `image_request` (CHO-1527). Order for a successful request:
+   * `queued` (immediately, even when it starts right away) → `generating` (the GPU lock
+   * is held) → `image_result` → `done`. On failure the terminal event is `error` with
+   * `code` + a localized `reason`, and no `image_result` follows. Exactly one terminal
+   * status (`done` | `error`) per accepted or refused request id.
+   *
+   * `position` rides `queued` (1 = next in line); `reason` on `queued` may say what the
+   * GPU is waiting for. `id` is the request's correlation id, or the `image_id` for the
+   * `not_found` answer to an `image_get`.
+   */
+  | {
+      type: "image_status";
+      id: string;
+      status: "queued" | "generating" | "done" | "error";
+      code?: ImageErrorCode;
+      reason?: string;
+      position?: number;
+    }
+  /**
+   * The rendered PNG (or a stored one, answering `image_get`): `data` is the base64 of
+   * the file exactly as ComfyUI wrote it. `id` echoes the request's correlation id (for
+   * `image_get` it echoes the `image_id`); `image_id` names the stored file.
+   */
+  | ({ type: "image_result"; id: string; mime: "image/png"; data: string } & ImageMeta)
+  /** Answer to `image_list`: metadata only, newest first. */
+  | { type: "image_list"; images: ImageMeta[] };
 
 /** A tool call (harness' own or pi's) rendered as a collapsible card. */
 export type ToolEvent = {
@@ -210,4 +272,15 @@ export type ClientCommand =
       tts_voice?: string;
       /** Chat model picked in the app's Settings: an id from `models.catalog`. */
       llm_model?: string;
-    };
+    }
+  /**
+   * Image mode (CHO-1527): render `prompt` with the local ComfyUI. `id` is the client's
+   * correlation id (1–64 chars of `[A-Za-z0-9_-]`) — never a file name; `prompt` 1–2000
+   * chars after trimming; `size` one of `ImageSize` (default `"1024x1024"`). Answered by
+   * `image_status`/`image_result` events (see above); refused while a call is active.
+   */
+  | { type: "image_request"; id: string; prompt: string; size?: ImageSize }
+  /** Stored images, metadata only, newest first (`limit` default 50, clamped 1–200). */
+  | { type: "image_list"; limit?: number }
+  /** One stored image, answered with a full `image_result` (or `not_found`). */
+  | { type: "image_get"; image_id: string };
