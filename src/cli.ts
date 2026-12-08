@@ -7,6 +7,7 @@ import { parseArgs } from "node:util";
 import { type MicSource, PipeWireMic, WavMic } from "./audio/mic";
 import { Config } from "./config";
 import { Harness } from "./harness/harness";
+import { killActiveComfySync } from "./image/comfy-process";
 import { installCrashGuards } from "./log";
 import { sleep } from "./util";
 
@@ -123,7 +124,12 @@ export async function amain(argv: string[] = process.argv.slice(2)): Promise<voi
 
   let stop!: () => void;
   const stopped = new Promise<void>((res) => (stop = res));
-  const onSignal = () => stop();
+  const onSignal = () => {
+    // never leave a ComfyUI holding the GPU lock behind (CHO-1527): SIGTERM its group
+    // synchronously — no async cleanup is guaranteed to run past this point
+    killActiveComfySync();
+    stop();
+  };
   process.on("SIGINT", onSignal);
   process.on("SIGTERM", onSignal);
 
@@ -162,8 +168,14 @@ async function runWeb(cfg: Config, args: CliArgs): Promise<void> {
 
   let stop!: () => void;
   const stopped = new Promise<void>((res) => (stop = res));
-  process.on("SIGINT", () => stop());
-  process.on("SIGTERM", () => stop());
+  const onSignal = () => {
+    // a render mid-flight holds the GPU lock: SIGTERM the ComfyUI group synchronously,
+    // then let the orderly shutdown (app.close → images.close) finish the cleanup
+    killActiveComfySync();
+    stop();
+  };
+  process.on("SIGINT", onSignal);
+  process.on("SIGTERM", onSignal);
 
   let exitCode = 0;
   try {

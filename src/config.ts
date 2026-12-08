@@ -125,6 +125,10 @@ const RANGES: Record<string, { min?: number; max?: number }> = {
   bargeConfirmWords: { min: 0 },
   bargeTalkOverMs: { min: 0 },
   echoOverlap: { min: 0, max: 1 },
+  comfyPort: { min: 1, max: 65535 },
+  imageLockWaitS: { min: 1 },
+  imageRenderTimeoutS: { min: 10 },
+  imageCallIdleMs: { min: 500 },
 };
 
 /**
@@ -325,6 +329,31 @@ export class Config {
   /** pi's own folder by default, so one skill set serves both legs. `~` is expanded. */
   skillsDir = path.join(os.homedir(), ".pi", "agent", "skills");
 
+  // ── image generation (CHO-1527: ComfyUI + Qwen-Image on the GPU host, over /ws) ──
+  /** Master switch (`IMAGE_GEN_ENABLED`): off → every `image_request` answers `disabled`
+   *  (the stored images stay listable/gettable), and nothing is spawned. */
+  imageGenEnabled = true;
+  /** The ComfyUI checkout on the GPU host (`COMFY_DIR`); empty → `~/ai/comfyui`.
+   *  A leading `~` is expanded — see `comfyDirResolved`. */
+  comfyDir = "";
+  comfyPort = 8188;
+  /** The Qwen-Image-2.1 pipeline files, as ComfyUI's loaders name them (INT8 safetensors
+   *  only: the GGUF loader does not support the `qwen_image21` architecture). */
+  comfyClipModel = "qwen3vl_8b_int8_convrot.safetensors";
+  comfyVaeModel = "qwen_image_2.1_vae_bf16.safetensors";
+  comfyUnetModel = "qwen-image-2.1-step90000-INT8-ConvRot-comfy.safetensors";
+  comfyLoraModel = "chatrlabs-omni-turbo-8step-fp32.safetensors";
+  /** The GPU-lock wrapper every render runs under (`gpu-run -w …`), resolved in PATH. */
+  gpuRunCmd = "gpu-run";
+  /** `gpu-run -w`: how long a render may wait for the GPU lock before `lock_timeout`. */
+  imageLockWaitS = 300;
+  /** Lock-line → PNG deadline: past it the job fails `render_timeout` and is stopped. */
+  imageRenderTimeoutS = 300;
+  /** A call counts as active while mic frames arrived within this window (the app keeps
+   *  streaming zero frames for the whole call, CHO-1424) — `image_request` then answers
+   *  `call_active` instead of unloading the LLM mid-call. */
+  imageCallIdleMs = 5000;
+
   // ── misc ──
   /** UI language (`LOCALE`): `it` or `en`. It drives every user-visible string — the
    *  page, the event lines, the spoken sentences, a tool's result (the card shows it).
@@ -358,6 +387,16 @@ export class Config {
   get tts2VoicesDirResolved(): string {
     const d = this.tts2VoicesDir.trim();
     return d ? path.resolve(ROOT, d) : path.join(ROOT, "assets", "voices");
+  }
+
+  /** The ComfyUI checkout, resolved: COMFY_DIR (a leading `~` expanded) or `~/ai/comfyui`.
+   *  A getter, so `fromEnv()` only ever sees the raw `comfyDir` string. */
+  get comfyDirResolved(): string {
+    const d = this.comfyDir.trim();
+    if (!d) return path.join(os.homedir(), "ai", "comfyui");
+    if (d === "~") return os.homedir();
+    if (d.startsWith("~/")) return path.join(os.homedir(), d.slice(2));
+    return d;
   }
 
   static fromEnv(log: (msg: string) => void = console.warn): Config {

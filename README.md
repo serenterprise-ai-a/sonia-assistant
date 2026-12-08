@@ -314,6 +314,7 @@ This fork runs the ChoupenClaw Sonia server on sr-zh-1. Upstream: [grigio/sonia-
 - **Interruption marker:** "[interrupted by the user]" is no longer shown to the model inside its own replies, and is stripped from output.
 - **User location and personal note:** read from `data/settings.json` (`location`, `userNote`, both git-ignored data). Nothing personal lives in the code.
 - **Long-term memory:** every finished exchange is archived in `data/memory.db` (SQLite + FTS5, stays on this machine) and searchable via the read-only `recall` tool; the settings drawer shows the stored count and can clear it.
+- **Local image generation (CHO-1527):** the app's "Image" mode renders prompts with the ComfyUI + Qwen-Image-2.1 install on the box, under the shared GPU lock — see [Image mode (sr-zh-1)](#image-mode-sr-zh-1).
 - **Unit suite without models:** the Silero model guard fails only when `CI` is set, and skips elsewhere. Upstream merges must keep it.
 
 ### Taking upstream releases
@@ -324,6 +325,42 @@ git merge upstream/master   # merge, never rebase; resolve, run `bun run typeche
 git push origin main
 ```
 
+---
+
+## Image mode (sr-zh-1)
+
+Local text-to-image for the Sonia app (CHO-1527/CHO-1528): a prompt goes over the
+existing `/ws` socket, the server renders it with the ComfyUI + Qwen-Image-2.1 install
+on the GPU host and returns the PNG. **Everything runs on the box — no cloud service is
+called**, and the browser page gets no image UI (it ignores the new event types).
+
+The GPU cannot hold the ~21 GB chat model and the ~17 GB image pipeline at once, so one
+render at a time runs under `gpu-run` (the shared GPU lock — it unloads every Ollama
+model once it holds the lock), and ComfyUI is always stopped and the GPU freed
+afterwards, success or failure alike; the chat model is re-warmed so the next voice turn
+answers without a cold load. While a call is active (mic frames within
+`IMAGE_CALL_IDLE_MS`, or the assistant mid-turn) a request is refused with
+`call_active`, and chat turns during a render are refused with `evt.imageBusy`.
+
+Protocol (`/ws` JSON, typed in `src/events.ts`):
+
+| direction | type | purpose |
+| --- | --- | --- |
+| → server | `image_request {id, prompt, size?}` | render (`size`: `1024x1024` default, `1024x1536` portrait, `1536x1024` landscape) |
+| → server | `image_list {limit?}` | stored images, metadata only, newest first |
+| → server | `image_get {image_id}` | one stored image, full result |
+| ← server | `image_status {id, status, code?, reason?, position?}` | `queued` → `generating` → `done`, or `error` with a code |
+| ← server | `image_result {id, image_id, prompt, seed, width, height, seconds, created_at, mime, data}` | the PNG, base64 |
+| ← server | `image_list {images}` | the stored metadata |
+
+`hello` carries `image_gen: boolean` so the app can show or hide the mode. Renders land
+in `data/images/<id>.png` + a JSON sidecar (`prompt`, `seed`, size, `seconds`,
+`created_at`); `data/run/comfyui.pid` tracks the running process group so a server
+restart can stop an orphaned ComfyUI. Config: `IMAGE_GEN_ENABLED`, `COMFY_DIR`,
+`COMFY_PORT`, `COMFY_{CLIP,VAE,UNET,LORA}_MODEL`, `GPU_RUN_CMD`, `IMAGE_LOCK_WAIT_S`,
+`IMAGE_RENDER_TIMEOUT_S`, `IMAGE_CALL_IDLE_MS` — all documented in `.env.example`.
+
+---
 
 ## Security
 

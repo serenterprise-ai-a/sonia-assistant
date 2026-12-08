@@ -211,7 +211,12 @@ export class Harness extends Assistant {
     const tail = lines.length ? `${lines.join("\n")}\n` : "";
     const text = `${this.pendingPrefix} ${u.partial}`.trim();
     let verdict: "listen" | "speak";
-    if (!text) {
+    if (this.imageGpuBusy) {
+      // A render holds the GPU (CHO-1527): the judge shares the chat model's Ollama,
+      // so asking it would reload the LLM next to ComfyUI — exactly what BR6 forbids.
+      // «speak» ends the turn here; startResponse() then refuses it with evt.imageBusy.
+      verdict = "speak";
+    } else if (!text) {
       // Offline ASR has no partials, so there is nothing to judge — asking the judge
       // about an empty string is noise. Same «speak» the judge-failure path falls back
       // to; streaming mode never gets here (checkTurnEnd only asks with words pending).
