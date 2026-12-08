@@ -10,7 +10,7 @@
  * `execution_error`, size mismatch, non-PNG bytes, render deadline, exit 75, the
  * process dying early, a hung gpu-run) ending with the group stopped, the pid file
  * gone, `imageGpuBusy` dropped and the chat model re-warmed; the orphan sweep; and the
- * `startResponse` refusal while the GPU is busy.
+ * `startResponse` refusal and the skipped turn-end judge while the GPU is busy.
  */
 import { afterEach, describe, expect, test } from "bun:test";
 import fs from "node:fs";
@@ -18,7 +18,8 @@ import os from "node:os";
 import path from "node:path";
 import { Config } from "../../src/config";
 import type { ServerEvent } from "../../src/events";
-import { Assistant } from "../../src/harness/assistant";
+import { Assistant, type Utterance } from "../../src/harness/assistant";
+import { Harness } from "../../src/harness/harness";
 import { t } from "../../src/i18n";
 import { ComfyClient, type FetchLike } from "../../src/image/comfy-client";
 import {
@@ -881,6 +882,79 @@ describe("Assistant.startResponse while imageGpuBusy", () => {
     expect(events).toEqual([{ type: "event", text: t("en", "evt.imageBusy") }]);
     expect(logs).toContain("🖼 turn refused: image generation holds the GPU");
     expect(a.state).toBe("listening"); // refreshState() restored the idle state
+  });
+});
+
+describe("Harness.decide while imageGpuBusy", () => {
+  /** An utterance paused mid-sentence: words pending, so the judge *would* be asked. */
+  function fakeUtt(over: Partial<Utterance> = {}): Utterance {
+    return {
+      gen: 1,
+      asr: {
+        text: "",
+        tOpen: 0,
+        failed: false,
+        open: async () => {},
+        send: () => {},
+        finish: async () => "",
+        abort: () => {},
+      },
+      tStart: 0,
+      lastSpeech: 1,
+      audio: [],
+      speechMs: 0,
+      pauseChecked: false,
+      turnProb: null,
+      decision: null,
+      decisionText: "",
+      listenUntil: 0,
+      barge: false,
+      partial: "dimmi una cosa",
+      ...over,
+    };
+  }
+
+  function makeHarness(busy: boolean) {
+    const cfg = new Config();
+    cfg.locale = "en";
+    cfg.dataDir = tmp();
+    cfg.decisionMode = "auto";
+    const h = new Harness(cfg, null, "null"); // no start(): no sockets, no loops
+    h.log = () => {};
+    let judgeCalls = 0;
+    (h as unknown as { llm: unknown }).llm = {
+      decide: async () => {
+        judgeCalls += 1;
+        return "listen";
+      },
+    };
+    h.imageGpuBusy = busy;
+    const decide = (
+      h as unknown as {
+        decide: (u: Utterance, atSpeech: number, signal: AbortSignal) => Promise<void>;
+      }
+    ).decide.bind(h);
+    return { h, decide, judgeCalls: () => judgeCalls };
+  }
+
+  test("the turn-end judge never reaches the LLM: no call, verdict «speak»", async () => {
+    const { h, decide, judgeCalls } = makeHarness(true);
+    const u = fakeUtt();
+    h.utt = u;
+    await decide(u, u.lastSpeech, new AbortController().signal);
+    expect(judgeCalls()).toBe(0); // asking it would reload the LLM next to ComfyUI (BR6)
+    expect(u.decision).toBe("speak"); // endTurn → startResponse refuses with evt.imageBusy
+    expect(u.listenUntil).toBe(0);
+  });
+
+  test("not busy: the judge is asked (the busy flag is what gates it)", async () => {
+    const { h, decide, judgeCalls } = makeHarness(false);
+    const u = fakeUtt();
+    h.utt = u;
+    await decide(u, u.lastSpeech, new AbortController().signal);
+    expect(judgeCalls()).toBe(1);
+    expect(u.decision).toBe("listen");
+    expect(u.listenUntil).toBeGreaterThan(0);
   });
 });
 
